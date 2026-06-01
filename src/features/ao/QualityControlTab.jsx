@@ -38,10 +38,27 @@ function canonStatus(v) {
   return '';
 }
 
-export default function QualityControlTab({ annuaire }) {
+/** Échappe un champ pour le format CSV (RFC 4180). */
+function csvEscape(v) {
+  const s = String(v ?? '');
+  if (/[",\n\r]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+  return s;
+}
+
+/** Normalise un nom de marché pour usage en nom de fichier. */
+function sanitizeFilename(s) {
+  return String(s || 'marche')
+    .toLowerCase()
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_|_$/g, '') || 'marche';
+}
+
+export default function QualityControlTab({ annuaire, marcheNom }) {
   const [refText, setRefText] = useState('');
   const [refData, setRefData] = useState(null);
   const [error, setError] = useState('');
+  const [version, setVersion] = useState('');
 
   function loadRef() {
     setError('');
@@ -90,6 +107,7 @@ export default function QualityControlTab({ annuaire }) {
       refColsMap[h] = h.toLowerCase();
     }
     const cellDiffs = [];
+    const allCells = [];
     let totalCells = 0, matchCells = 0;
     for (const m of matched) {
       for (const refCol of Object.keys(refColsMap)) {
@@ -101,6 +119,18 @@ export default function QualityControlTab({ annuaire }) {
         if (!ourCol) continue;
         const refVal = canonStatus(m.refRow[refCol]);
         const ourVal = canonStatus(m.ourRow[ourCol]);
+
+        // === Enregistrement pour export CSV (présence binaire) ===
+        const ref_present = refVal === 'x' ? 1 : 0;
+        const detecte = ourVal === 'x' ? 1 : 0;
+        allCells.push({
+          fournisseur: m.ourRow['Nom fournisseur'],
+          type_doc: refCol,
+          ref_present,
+          detecte,
+          correct: ref_present === detecte ? 1 : 0,
+        });
+
         if (!refVal && !ourVal) continue;
         totalCells++;
         if (refVal === ourVal) matchCells++;
@@ -115,10 +145,38 @@ export default function QualityControlTab({ annuaire }) {
 
     return {
       matched, missingFromUs, extraInUs,
-      cellDiffs, totalCells, matchCells,
+      cellDiffs, totalCells, matchCells, allCells,
       accuracy: totalCells > 0 ? matchCells / totalCells : 0,
     };
   }, [refData, annuaire]);
+
+  function exportCSV() {
+    if (!comparison?.allCells?.length) return;
+    const marcheLabel = marcheNom || 'marche';
+    const header = ['marche', 'fournisseur', 'type_doc', 'ref_present', 'detecte', 'correct', 'version'];
+    const lines = [header.join(',')];
+    for (const c of comparison.allCells) {
+      lines.push([
+        csvEscape(marcheLabel),
+        csvEscape(c.fournisseur),
+        csvEscape(c.type_doc),
+        c.ref_present,
+        c.detecte,
+        c.correct,
+        csvEscape(version),
+      ].join(','));
+    }
+    // BOM UTF-8 pour qu'Excel reconnaisse les accents
+    const blob = new Blob(['﻿' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'cq_' + sanitizeFilename(marcheLabel) + '.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 
   return (
     <div className="fade-in">
@@ -157,6 +215,32 @@ export default function QualityControlTab({ annuaire }) {
                 <Metric label="Manquants chez nous" value={comparison.missingFromUs.length} color="#ef4444" />
                 <Metric label="En trop chez nous" value={comparison.extraInUs.length} color="#f59e0b" />
                 <Metric label="Précision cellules" value={`${(comparison.accuracy * 100).toFixed(0)}%`} color="#3b82f6" />
+              </div>
+
+              {/* === Bloc export CSV (contrôle qualité brut) === */}
+              <div style={{ marginTop: 16, paddingTop: 12, borderTop: '1px solid #e5e7eb', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <label style={{ fontSize: 12, color: '#374151', display: 'flex', alignItems: 'center', gap: 6 }}>
+                  Version moteur :
+                  <input
+                    type="text"
+                    value={version}
+                    onChange={e => setVersion(e.target.value)}
+                    placeholder="ex : v1, finale"
+                    style={{ width: 100, padding: '4px 8px', fontSize: 12, border: '1px solid #d1d5db', borderRadius: 4 }}
+                  />
+                </label>
+                <button
+                  className="btn btn-outline"
+                  onClick={exportCSV}
+                  disabled={!comparison?.allCells?.length}
+                  title="Exporte une ligne par cellule comparée (fournisseur × type de document) pour exploitation statistique"
+                  style={{ fontSize: 12 }}
+                >
+                  ⬇ Exporter CSV (contrôle qualité)
+                </button>
+                <span style={{ fontSize: 11, color: '#6b7280' }}>
+                  {comparison.allCells?.length || 0} cellules · colonnes : marche, fournisseur, type_doc, ref_present, detecte, correct, version
+                </span>
               </div>
             </div>
           </div>

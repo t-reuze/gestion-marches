@@ -2087,7 +2087,7 @@ export default function AnalyseMarche() {
       )}
 
       {activeTab === "__qc__" && (
-        <QualityControlTab annuaire={annuaire} />
+        <QualityControlTab annuaire={annuaire} marcheNom={marche?.nom || marche?.reference} />
       )}
 
       {activeTab === "__chiffrage__" && (
