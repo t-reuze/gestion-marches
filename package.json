@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "copilot": "node scripts/copilot-proxy.mjs",
+    "classement": "node --no-warnings scripts/classement-clcc.mjs",
     "build": "vite build",
     "preview": "vite preview"
   },

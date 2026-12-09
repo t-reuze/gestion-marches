@@ -12,6 +12,7 @@ import cors from 'cors';
 import { readFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { classifyWithClaude } from './lib/claude-classify.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = 3001;
@@ -77,7 +78,7 @@ ${CODE_CONTEXT}`;
 
 const app = express();
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '4mb' }));
 
 app.post('/api/chat', async (req, res) => {
   const apiKey = process.env.ANTHROPIC_API_KEY;
@@ -116,6 +117,29 @@ app.post('/api/chat', async (req, res) => {
     const data = await response.json();
     const text = data.content?.[0]?.text || 'Désolé, je n\'ai pas pu générer de réponse.';
     res.json({ answer: text });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── Classement CLCC : lien avec Claude Code (`claude -p`) ────
+// Utilisé par l'onglet « Classement CLCC » pour les fichiers non reconnus.
+// Ne nécessite pas ANTHROPIC_API_KEY : passe par la session Claude Code du poste.
+// Seuls les noms de fichiers sont transmis, jamais leur contenu.
+app.post('/api/classement', async (req, res) => {
+  const origin = req.get('origin') || '';
+  if (origin && !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
+    return res.status(403).json({ error: 'Origine non autorisée' });
+  }
+  const { marche, files } = req.body || {};
+  if (!Array.isArray(files) || !files.length) return res.status(400).json({ error: 'Aucun fichier à classer' });
+  if (files.length > 3000) return res.status(400).json({ error: 'Trop de fichiers (3000 maximum)' });
+  try {
+    const items = await classifyWithClaude({
+      marche: String(marche || ''),
+      files: files.map(f => ({ id: f.id, fournisseur: String(f.fournisseur || ''), path: String(f.path || '') })),
+    });
+    res.json({ items });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

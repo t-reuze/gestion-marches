@@ -30,6 +30,8 @@ import StandardisationBpuTab from "./StandardisationBpuTab";
 import StandardisationQuestionnaireTab from "./StandardisationQuestionnaireTab";
 import QualityControlTab from "./QualityControlTab";
 import DocTemplatesTab from "./DocTemplatesTab";
+import ClassementClccTab from "./ClassementClccTab";
+import { useNewMarches } from "../../context/NewMarchesContext";
 // PALETTE & HELPERS
 
 const PALETTE = ["#2563eb","#16a34a","#dc2626","#9333ea","#f59e0b","#0891b2","#db2777","#0d9488"];
@@ -1826,7 +1828,9 @@ function ComparatifTab({ data, title, emptyMsg }) {
 
 export default function AnalyseMarche() {
   const { id } = useParams();
-  const marche = marches.find(m => m.id === id);
+  // Marchés de référence + marchés créés dans PRISM (nouveaux AO)
+  const { newMarches = [] } = useNewMarches() || {};
+  const marche = marches.find(m => m.id === id) || newMarches.find(m => m.id === id);
   const config = getAnalyseConfig(id);
 
   // ── Dossier state (restauré depuis le cache de session ou IndexedDB) ──
@@ -1919,7 +1923,12 @@ export default function AnalyseMarche() {
       } catch (e) { console.warn('persist fournisseurs failed', e); }
       if (docLabels) setDynDocLabels(docLabels);
       if (warning) setDirWarning(warning);
-    } catch (e) { console.error(e); }
+      else if (!rows.length) setDirWarning('Aucun fournisseur détecté — le dossier doit contenir un sous-dossier par fournisseur avec ses fichiers de réponse (QT, BPU, RSE…).');
+      else setDirWarning('');
+    } catch (e) {
+      console.error(e);
+      setDirWarning('Échec de l\'analyse : ' + (e?.message || e) + '. Resélectionnez le dossier puis relancez.');
+    }
     setScanning(false); setScanProgress('');
   }
 
@@ -1960,7 +1969,12 @@ export default function AnalyseMarche() {
       } catch (e) { console.warn('persist fournisseurs failed', e); }
       if (docLabels) setDynDocLabels(docLabels);
       if (warning) setDirWarning(warning);
-    } catch (e) { console.error(e); }
+      else if (!rows.length) setDirWarning('Aucun fournisseur détecté — le dossier doit contenir un sous-dossier par fournisseur avec ses fichiers de réponse (QT, BPU, RSE…).');
+      else setDirWarning('');
+    } catch (e) {
+      console.error(e);
+      setDirWarning('Échec de l\'analyse : ' + (e?.message || e) + '. Resélectionnez le dossier puis relancez.');
+    }
     setScanning(false); setScanProgress('');
   }
 
@@ -2031,6 +2045,7 @@ export default function AnalyseMarche() {
     { id:"__rse_std__", label:"RSE" },
     { id:"__chiffrage__", label:"Chiffrage" },
     { id:"__qc__", label:"Contrôle qualité" },
+    { id:"__classement__", label:"Classement CLCC" },
   ];
 
   // Ajout des onglets d'analyse xlsx si des données ont été importées
@@ -2088,6 +2103,10 @@ export default function AnalyseMarche() {
 
       {activeTab === "__qc__" && (
         <QualityControlTab annuaire={annuaire} marcheNom={marche?.nom || marche?.reference} />
+      )}
+
+      {activeTab === "__classement__" && (
+        <ClassementClccTab dirHandle={dirHandle} marche={marche || { id }} />
       )}
 
       {activeTab === "__chiffrage__" && (
