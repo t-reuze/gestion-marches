@@ -23,6 +23,9 @@ export default function Layout({ children, title, sub, actions }) {
   useEffect(() => {
     if (!contentRef.current) return;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    // Pages de travail à grands tableaux : défilement natif. Le défilement fluide y bloquait la molette
+    // sur les panneaux « Inspecter » et les tableaux, et ralentissait la page sur les gros marchés.
+    if (/\/(analyse|notation)$/.test(pathname)) return;
     const wrapper = contentRef.current;
     const content = wrapper.firstElementChild;
     if (!content) return;

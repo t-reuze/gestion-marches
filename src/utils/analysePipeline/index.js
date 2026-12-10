@@ -727,6 +727,28 @@ export async function processQuestionnaireFile(fileHandle, filename, docType, ma
       }
     }
     if (!items.length) continue;
+    // Lignes de mise en page du classeur prises pour des questions : titre du document, rappel du lot,
+    // consignes au candidat, ligne d'en-tête du tableau (« 1 - Généralités | Réponse du Candidat »).
+    {
+      const avant = items.length;
+      const enTete = items.some(it => /^r[ée]ponses? (?:du|des) candidats?$/i.test(String(it.reponse || '').trim()));
+      items = items.filter(it => {
+        const q = String(it.question || '').trim(), rp = String(it.reponse || '').trim();
+        if (/^r[ée]ponses? (?:du|des) candidats?$/i.test(rp)) return false;
+        if (/^questionnaire\b/i.test(q) && !rp) return false;
+        if (/^lot\s*\d+\s*:/i.test(q) && !rp) return false;
+        if (/^le candidat (?:rajoute|duplique|peut ajouter|se conforme|joint|renseigne|compl[èe]te)/i.test(q)) return false;
+        if (/^(?:n° ?lot|d[ée]signation de l'offre)\s*:?$/i.test(q)) return false;
+        return true;
+      });
+      if (items.length !== avant) {
+        const rep = it => String(it.reponse || '').trim() !== '';
+        stats = { total: items.length, answered: items.filter(rep).length, empty: items.filter(it => !rep(it)).length };
+      }
+      // La ligne d'en-tête « Réponse du Candidat » a été trouvée : le tableau est bien celui du modèle Unicancer
+      if (enTete) confidence = Math.max(confidence, 0.9);
+    }
+    if (!items.length) continue;
     // Si aucune réponse remplie pour ce lot → fournisseur non positionné, on l'ignore
     if (stats.answered === 0) continue;
 

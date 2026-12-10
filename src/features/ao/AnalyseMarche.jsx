@@ -1963,7 +1963,7 @@ export default function AnalyseMarche() {
         try { chif = await compileChiffrage(handle, config); } catch { /* pas de dossier « Standardisés / Chiffrage » */ }
         if (!Object.keys(chif || {}).length) chif = comparatifDepuisPrix(res.chiffrage || []);
         setChiffrageData(chif);
-        setChiffrageMsg(Object.keys(chif).length ? '' : "Aucune annexe de chiffrage n'a été trouvée dans ce dossier.");
+        setChiffrageMsg(Object.keys(chif).length ? '' : "Ce dossier ne contient pas d'annexe de chiffrage : aucun classeur nommé « chiffrage », « simulation » ou « mission type ». Ce n'est pas une erreur : tous les marchés n'en demandent pas. Les prix unitaires sont dans l'onglet « Prix ».");
       } catch { /* le chiffrage est facultatif */ }
       setPipe(p => ({ etat: 'fini', message: '', res, version: p.version + 1 }));
     } catch (e) {
@@ -1971,6 +1971,16 @@ export default function AnalyseMarche() {
     }
     pipeEnCours.current = false;
   }
+  // Page rouverte ou rechargée avec un dossier déjà analysé mais sans lecture des offres : on la relance
+  const relanceFaite = useRef('');
+  useEffect(() => {
+    if (!dirHandle || !annuaire.length || scanning || pipe.etat !== 'attente' || pipeEnCours.current) return;
+    if (relanceFaite.current === dirHandle.name) return;
+    relanceFaite.current = dirHandle.name;
+    demarrerPipeline(dirHandle);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dirHandle, annuaire.length, scanning, pipe.etat]);
+
   function commencerNotation() {
     const res = pipe.res;
     if (!res?.qt?.length) return;
@@ -2268,25 +2278,38 @@ export default function AnalyseMarche() {
               Cette étape sert à <strong>consulter et exporter</strong> ce que les candidats ont remis : leurs prix et leurs réponses aux questionnaires, mis côte à côte.
               On n'y note rien. La <strong>notation</strong> se fait à l'étape « Notation » de la frise en haut de page, qui reprend automatiquement ces mêmes réponses.
             </div>
-            {pipe.etat === 'fini' && r && (
-              <div className="card-body" style={{ borderTop: '1px solid var(--border)', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                <span style={{ fontSize: 13, color: 'var(--text-2)', fontWeight: 600 }}>Exporter (Excel) :</span>
-                <button className="btn btn-sm" disabled={!r.prix} onClick={() => exporterPrix(pipe.res.bpu, nomMarche)}>Prix compilés</button>
-                <button className="btn btn-sm" disabled={!r.qt} onClick={() => exporterQuestionnaire(pipe.res.qt, 'QT', nomMarche)}>Questionnaire technique</button>
-                <button className="btn btn-sm" disabled={!r.rse} onClick={() => exporterQuestionnaire(pipe.res.rse, 'RSE', nomMarche)}>Questionnaire RSE</button>
-                <button className="btn btn-sm" disabled={!annuaire.length} onClick={() => exporterPieces(annuaire, (dynDocLabels || config.docLabels) || [], nomMarche)}>Pièces reçues et contacts</button>
-              </div>
-            )}
           </div>
         );
       })()}
 
       {etapeActive === 'comparer' && (
         <div style={{ marginBottom: 16 }}>
-          <div className="tabs" style={{ marginBottom: 8, flexWrap: 'wrap' }}>
-            {COMPARAISONS.map(c => (
-              <div key={c.id} className={'tab' + (activeTab === c.id ? ' active' : '')} onClick={() => setActiveTab(c.id)}>{c.label}</div>
-            ))}
+          <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
+            <div className="tabs" style={{ marginBottom: 0, flexWrap: 'wrap' }}>
+              {COMPARAISONS.map(c => (
+                <div key={c.id} className={'tab' + (activeTab === c.id ? ' active' : '')} onClick={() => setActiveTab(c.id)}>{c.label}</div>
+              ))}
+            </div>
+            {(() => {
+              const r = resumePipeline(pipe.res);
+              const nomMarche = marche?.reference || marche?.nom || dirPath || 'marche';
+              const bouton = (libelle, actif, action) => (
+                <button onClick={action} disabled={!actif} title={actif ? `Télécharger « ${libelle} » au format Excel` : 'Rien à exporter pour l\'instant'}
+                  style={{ display: 'inline-flex', gap: 6, alignItems: 'center', padding: '7px 12px', borderRadius: 8, fontFamily: 'inherit', fontSize: 13, fontWeight: 600, cursor: actif ? 'pointer' : 'not-allowed',
+                    border: '1px solid ' + (actif ? '#15803d' : '#d1d5db'), background: actif ? '#16a34a' : '#f3f4f6', color: actif ? '#fff' : '#9ca3af' }}>
+                  <span aria-hidden>⬇</span>{libelle}
+                </button>
+              );
+              return (
+                <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--text-2)' }}>Export Excel :</span>
+                  {bouton('Prix', !!r?.prix, () => exporterPrix(pipe.res.bpu, nomMarche))}
+                  {bouton('Questionnaire technique', !!r?.qt, () => exporterQuestionnaire(pipe.res.qt, 'QT', nomMarche))}
+                  {bouton('Questionnaire RSE', !!r?.rse, () => exporterQuestionnaire(pipe.res.rse, 'RSE', nomMarche))}
+                  {bouton('Pièces et contacts', annuaire.length > 0, () => exporterPieces(annuaire, (dynDocLabels || config.docLabels) || [], nomMarche))}
+                </div>
+              );
+            })()}
           </div>
           {comparaison && <div style={{ fontSize: 13, color: 'var(--text-2)' }}>{comparaison.desc}</div>}
         </div>

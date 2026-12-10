@@ -122,7 +122,9 @@ try {
   await capture('comparer-questionnaire');
 
   // Exports
-  for (const b of ['Prix compilés', 'Questionnaire technique', 'Pièces reçues et contacts']) await cliquer(b, 'button.btn-sm');
+  // Boutons verts « Export Excel » à droite des onglets (titre « Télécharger … »)
+  const nbExports = await js(`const bs = [...document.querySelectorAll('button[title^="Télécharger"]')].filter(b => !b.disabled); for (const b of bs) { b.click(); await new Promise(r => setTimeout(r, 700)); } return bs.length;`);
+  etape(nbExports >= 3, `Boutons d'export actifs : ${nbExports}`);
   await pause(3000);
   const telecharges = (await fs.readdir(sortie)).filter(f => /\.xlsx$/i.test(f));
   etape(telecharges.length >= 3, `Exports Excel téléchargés : ${telecharges.length} (${telecharges.join(' ; ')})`);

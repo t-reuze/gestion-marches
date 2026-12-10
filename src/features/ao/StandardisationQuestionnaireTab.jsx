@@ -165,7 +165,8 @@ export default function StandardisationQuestionnaireTab({ dirHandle, marcheId, s
           const r = results[i];
           for (const sec of Object.values(r.sections || {})) {
             if ((sec.stats?.answered || 0) === 0) continue;
-            const lot = sec.lotNum ?? 0;
+            // Le questionnaire RSE vaut pour toute l'offre : un seul groupe, quel que soit le nom de l'onglet
+            const lot = docType === 'RSE' ? 0 : (sec.lotNum ?? 0);
             if (!byLot.has(lot)) byLot.set(lot, []);
             byLot.get(lot).push({ result: r, section: sec, idx: i });
           }
@@ -175,13 +176,13 @@ export default function StandardisationQuestionnaireTab({ dirHandle, marcheId, s
         return lots.map(lot => (
           <div className="card" key={lot} style={{ marginBottom: 16 }}>
             <div className="card-body">
-              <h4 style={{ marginTop: 0 }}>Lot {lot} — {byLot.get(lot).length} fournisseur(s) positionné(s)</h4>
+              <h4 style={{ marginTop: 0 }}>{docType === 'RSE' ? 'Questionnaire RSE (un par offre, commun à tous les lots)' : lot ? `Lot ${lot}` : 'Sans numéro de lot (fichier dont le nom ne cite pas de lot)'} — {byLot.get(lot).length} fournisseur(s) positionné(s)</h4>
               <table className="table" style={{ fontSize: 13 }}>
                 <thead>
                   <tr>
                     <th>Fournisseur</th>
                     <th>Questions répondues</th>
-                    <th>Confiance</th>
+                    <th title="« Modèle reconnu » : le tableau du questionnaire Unicancer a été identifié. « Lecture générique » : le classeur a une autre forme, les questions sont devinées et méritent un coup d'œil via Inspecter.">Lecture du fichier</th>
                     <th></th>
                   </tr>
                 </thead>
@@ -195,7 +196,9 @@ export default function StandardisationQuestionnaireTab({ dirHandle, marcheId, s
                       <tr key={result.fournisseur + lot}>
                         <td><strong>{result.fournisseur}</strong></td>
                         <td style={{ color, fontWeight: 600 }}>{ans}/{totalQ} ({pct}%)</td>
-                        <td>{(section.mappingConfidence * 100).toFixed(0)}%</td>
+                        <td>{section.mappingConfidence >= 0.85
+                          ? <span style={{ color: '#047857', fontWeight: 600 }}>Modèle reconnu</span>
+                          : <span style={{ color: '#b45309', fontWeight: 600 }}>Lecture générique — à vérifier</span>}</td>
                         <td>
                           <button className="btn btn-sm" onClick={() => setOpenIdx(idx)}>Inspecter</button>
                         </td>
