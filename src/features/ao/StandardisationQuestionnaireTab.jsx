@@ -47,6 +47,7 @@ export function buildNotationSession(results, docType) {
   for (const r of valid) {
     for (const sec of Object.values(r.sections || {})) {
       if ((sec.stats?.answered || 0) === 0) continue;
+      if (sec.tableauLibre) continue; // liste propre au candidat (consommables, algorithmes…) : rien de comparable à noter
       const lotNum = sec.lotNum ?? 0;
       if (!byLot.has(lotNum)) byLot.set(lotNum, new Map());
       const qMap = byLot.get(lotNum);
@@ -182,7 +183,7 @@ export default function StandardisationQuestionnaireTab({ dirHandle, marcheId, s
                   <tr>
                     <th>Fournisseur</th>
                     <th>Questions répondues</th>
-                    <th title="« Modèle reconnu » : le tableau du questionnaire Unicancer a été identifié. « Lecture générique » : le classeur a une autre forme, les questions sont devinées et méritent un coup d'œil via Inspecter.">Lecture du fichier</th>
+<th></th>
                     <th></th>
                   </tr>
                 </thead>
@@ -195,10 +196,11 @@ export default function StandardisationQuestionnaireTab({ dirHandle, marcheId, s
                     return (
                       <tr key={result.fournisseur + lot}>
                         <td><strong>{result.fournisseur}</strong></td>
-                        <td style={{ color, fontWeight: 600 }}>{ans}/{totalQ} ({pct}%)</td>
-                        <td>{section.mappingConfidence >= 0.85
-                          ? <span style={{ color: '#047857', fontWeight: 600 }}>Modèle reconnu</span>
-                          : <span style={{ color: '#b45309', fontWeight: 600 }}>Lecture générique — à vérifier</span>}</td>
+                        <td style={{ color: section.tableauLibre ? '#4b5563' : color, fontWeight: 600 }}>{section.tableauLibre ? '—' : `${ans}/${totalQ} (${pct}%)`}</td>
+                        <td style={{ fontSize: 12 }}>
+                          {section.tableauLibre && <span style={{ color: '#4b5563' }}>Tableau libre du candidat ({section.items.length} lignes), hors notation</span>}
+                          {!section.tableauLibre && section.mappingConfidence < 0.85 && <span style={{ color: '#b45309', fontWeight: 600 }} title="Ce classeur ne suit pas le modèle Unicancer : vérifiez la liste des questions avec « Inspecter ».">Classeur hors modèle — à vérifier</span>}
+                        </td>
                         <td>
                           <button className="btn btn-sm" onClick={() => setOpenIdx(idx)}>Inspecter</button>
                         </td>

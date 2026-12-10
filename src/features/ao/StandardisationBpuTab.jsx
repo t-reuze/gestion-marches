@@ -49,8 +49,7 @@ function statusOf(std) {
   if (totalLines > 0 && totalFilled === 0) return 'failed';
   if (totalLines > 0 && totalFilled < totalLines) return 'partial';
 
-  if (conf >= 0.85) return 'ok';
-  return 'ambiguous';
+  return 'ok';
 }
 
 function fillRatio(std) {
@@ -232,7 +231,7 @@ export default function StandardisationBpuTab({ dirHandle, marcheId, lectureEnCo
                   <th>Fichier</th>
                   <th>Lots détectés</th>
                   <th>Lignes remplies</th>
-                  <th>Confiance</th>
+
                   <th>Champs manquants</th>
                   <th></th>
                 </tr>
@@ -268,7 +267,7 @@ export default function StandardisationBpuTab({ dirHandle, marcheId, lectureEnCo
                           </span>
                         ) : '—'}
                       </td>
-                      <td>{(std.meta.overallConfidence * 100).toFixed(0)}%</td>
+
                       <td style={{ fontSize: 12, color: missing === '—' ? '#6b7280' : '#ef4444' }}>{missing}</td>
                       <td>
                         <button className="btn btn-sm" onClick={() => setOpenIdx(i)}>

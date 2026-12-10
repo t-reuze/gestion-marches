@@ -12,10 +12,11 @@ import XLSX from 'xlsx-js-style';
 import { normalizeSheet, normStr, isNumeric, isEmpty } from './normalize.js';
 import { mapBpuHeaders } from './mappers/bpuMapper.js';
 
-export async function readWorkbook(fileHandle) {
+export async function readWorkbook(fileHandle, options = {}) {
   const file = await fileHandle.getFile();
   const buf = await file.arrayBuffer();
-  return XLSX.read(buf, { type: 'array' });
+  // options.cellStyles : garde la couleur de fond des cellules (distingue titres et questions d'un questionnaire)
+  return XLSX.read(buf, { type: 'array', ...options });
 }
 
 const RSE_KEYWORDS = [

@@ -26,9 +26,11 @@ function classifyFileName(name) {
   // aussi "Annexe 5" dans leur nom (ex: "Annexe 5 - Questionnaire DD").
   if (/contact|annexe.?4|interlocuteur|coordonn|referent|correspondant/i.test(l)) return 'Contacts';
   if (/rse|developpement.?durable|d[eé]veloppement.?durable|durable|environn/i.test(l)) return 'RSE';
-  if (/(?:^|[\s_\-])qtl?(?:[\s_\-.]|$)|questionnaire.?tech|questionnaire.?technique|annexe.?1/i.test(l)) return 'QT';
+  // « Annexe 1 » seulement : « Annexe 11 », « Annexe 17 », « Annexe 18 » sont d'autres pièces
+  if (/(?:^|[\s_\-])qtl?(?:[\s_\-.]|$)|questionnaire.?tech|questionnaire.?technique|annexe.?1(?!\d)/i.test(l)) return 'QT';
   // Fallback : un fichier "questionnaire" sans mot-clé RSE/durable → probablement un QT
-  if (/questionnaire/i.test(l) && !/rse|durable|environn/i.test(l)) return 'QT';
+  // (sauf le questionnaire de sécurité informatique « A2 / AFIB », qui est une autre annexe)
+  if (/questionnaire/i.test(l) && !/rse|durable|environn|afib|s[ée]curit|cyber/i.test(l)) return 'QT';
   if (/chiffrage|annexe.?3|mission.?type|simulation/i.test(l)) return 'Chiffrage';
   if (/bpu|annexe.?5|bordereau/i.test(l)) return 'BPU';
   if (/dc1|dc2|kbis|rib|attestation|urssaf|ccap|cctp|attri|engagement|delegation|signe/i.test(l)) return 'Candidature';
@@ -88,7 +90,7 @@ async function listXlsxInSubdir(rootHandle, subdirName) {
   const wanted = norm(subdirName);
   const gathered = [];
   const isLotDir = (n) => /^lot\s*\d+$/i.test(n.trim());
-  async function walk(dir, depth = 0, supplierName = null) {
+  async function walk(dir, depth = 0, supplierName = null, lotDossier = null) {
     if (depth > 6) return;
     for await (const [name, handle] of dir.entries()) {
       if (handle.kind === 'directory') {
@@ -98,7 +100,9 @@ async function listXlsxInSubdir(rootHandle, subdirName) {
         // Détecte les dossiers "complément XX Fournisseur" → rattache au fournisseur de base
         const resolvedName = extractComplementBase(name) || name;
         const nextSup = supplierName || (depth >= 0 && !isLotDir(name) ? resolvedName : null);
-        await walk(handle, depth + 1, nextSup);
+        // Dossier « Lot 3 », « LOT 3 PPE045 … », « Lot13_Produit » : les fichiers qu'il contient relèvent de ce lot
+        const ml = name.match(/^\s*lots?[\s_\-]*(?:n[°o]\s*)?(\d{1,2})(?!\d)/i);
+        await walk(handle, depth + 1, nextSup, ml ? parseInt(ml[1], 10) : lotDossier);
       } else if (handle.kind === 'file') {
         if (!/\.xlsx$/i.test(name) || name.startsWith('~')) continue;
         const cat = classifyFileName(name);
@@ -109,7 +113,7 @@ async function listXlsxInSubdir(rootHandle, subdirName) {
         const sup = supplierName ? supplierName.replace(/\s+(ok|OK|valid[eé])\s*$/i, '').replace(/[\s\-_]+non[\s\-_]*conformes?\s*$/i, '').trim() : '';
         const safeSup = sup.replace(/[\\/:*?"<>|]/g, '_');
         const fileName = sup ? `${safeSup} - ${name}` : name;
-        gathered.push({ name: fileName, handle, _originalName: name });
+        gathered.push({ name: fileName, handle, _originalName: name, _lotDossier: lotDossier });
       }
     }
   }
@@ -674,12 +678,147 @@ function extractUnicancerRse(ws) {
 }
 
 /**
+ * Lecture structurelle d'une feuille de questionnaire technique (modèle Unicancer et ses dérivés).
+ * La colonne des questions est la première colonne de texte de la feuille ; tout ce qui est à sa droite
+ * est la réponse du candidat (une cellule, ou plusieurs quand la feuille est un tableau par profil ou
+ * par produit). Titres du document, consignes et lignes d'en-tête de tableau sont écartés ici ;
+ * les titres de rubrique (lignes sans aucune réponse) le sont ensuite, en comparant les candidats.
+ * @returns {{items, stats}|null}
+ */
+function extractQtStructure(ws) {
+  if (!ws || !ws['!ref']) return null;
+  const R = XLSX.utils.decode_range(ws['!ref']);
+  const txt = v => String(v ?? '').replace(/\s+/g, ' ').trim();
+  const cell = (r, c) => ws[XLSX.utils.encode_cell({ r, c })];
+  // Fond coloré d'une cellule : dans le modèle Unicancer, titres et en-têtes sont sur fond de couleur, les questions sur fond blanc
+  // Signature du fond : '' (blanc), code couleur, ou 'theme' (couleur du thème du classeur)
+  const colore = c => { const st = c && c.s; if (!st || !st.patternType || st.patternType === 'none') return ''; const rgb = String(st.fgColor?.rgb || '').toUpperCase(); return rgb === 'FFFFFF' || rgb === 'FFFFFFFF' ? '' : (rgb || 'theme'); };
+  const lignes = [];
+  for (let r = R.s.r; r <= Math.min(R.e.r, R.s.r + 1500); r++) {
+    const cs = [];
+    for (let c = R.s.c; c <= Math.min(R.e.c, R.s.c + 40); c++) { const x = cell(r, c); const t = x ? txt(x.w ?? x.v) : ''; if (t) cs.push({ c, t, fond: colore(x) }); }
+    lignes.push(cs);
+  }
+  // Colonne des questions : celle où commence le plus grand nombre de lignes
+  const debut = {};
+  for (const cs of lignes) if (cs.length) debut[cs[0].c] = (debut[cs[0].c] || 0) + 1;
+  const tri = Object.entries(debut).sort((a, b) => b[1] - a[1]);
+  if (!tri.length) return null;
+  const qc = +tri[0][0];
+  const cellsQ = lignes.map(cs => cs.find(x => x.c === qc)).filter(Boolean);
+  // Fond habituel d'une question : le plus fréquent parmi les lignes qui portent une réponse. Les titres
+  // et en-têtes ont un autre fond. Le signal n'est utilisable que si la feuille mêle au moins deux fonds.
+  const parFond = {};
+  for (const cs of lignes) { const cq0 = cs.find(x => x.c === qc); if (cq0 && cs.some(x => x.c > qc && x.t !== cq0.t)) parFond[cq0.fond] = (parFond[cq0.fond] || 0) + 1; }
+  const fondQuestion = (Object.entries(parFond).sort((a, b) => b[1] - a[1])[0] || [''])[0];
+  const signal = cellsQ.some(x => x.fond !== fondQuestion) && cellsQ.filter(x => x.fond === fondQuestion).length >= 3;
+  const PREAMBULE = /^(?:questionnaire\b|lot\s*\d+\s*:|march[ée]\b|le candidat (?:rajoute|duplique|peut ajouter|se conforme|joint|renseigne|compl[èe]te)|candidat\s*:|type d'offre\s*:)/i;
+  const items = []; let theme = '', entetes = null, precedentVide = true, dernierTitre = true, enTeteQ = '';
+  for (const cs of lignes) {
+    const cq = cs.find(x => x.c === qc); const q = cq ? cq.t : '';
+    // Cellules à droite de la question ; une valeur identique à la question est une cellule fusionnée recopiée
+    const autres = cs.filter(x => x.c > qc && x.t !== q);
+    if (!q && !autres.length) { precedentVide = true; continue; }
+    if (!q) { // ligne de continuation : complète la réponse précédente
+      if (items.length && !precedentVide && !dernierTitre) items[items.length - 1].reponse = [items[items.length - 1].reponse, autres.map(x => x.t).join(' | ')].filter(Boolean).join(' / ');
+      continue;
+    }
+    precedentVide = false;
+    if (PREAMBULE.test(q)) continue;
+    const estEnTete = autres.some(x => /^r[ée]ponses? (?:du|des) candidats?/i.test(x.t));
+    const intitules = autres.length >= 2 && autres.every(x => x.t.length <= 40 && !/^(?:oui|non|n\/?a|non applicable|inclus|néant|-)$/i.test(x.t));
+    if (estEnTete) { entetes = null; theme = q.replace(/^\d+\s*[-–.]\s*/, '') || theme; dernierTitre = true; continue; }
+    // Fond coloré : titre, sauf si le candidat y a écrit une vraie réponse (certaines questions du modèle sont sur fond coloré)
+    const sansObjet = autres.every(x => /^(?:n\/?a|n\.a\.?|non applicable|sans objet|néant|-|x)$/i.test(x.t));
+    // Ligne d'intitulés de colonnes : ses cellules de droite ont le même fond coloré que la première
+    const enTeteColore = autres.length >= 2 && autres.every(x => x.fond && x.fond === cq.fond);
+    const titreColore = cq.fond !== fondQuestion && (!autres.length || sansObjet || enTeteColore || (intitules && autres.length >= 2));
+    if (signal ? titreColore : (!autres.length ? false : (intitules && !/\d/.test(autres.map(x => x.t).join('')) && (dernierTitre || /^(?:formation|profil|public|cat[ée]gorie)/i.test(q))))) {
+      // Titre de rubrique, ou ligne d'intitulés de colonnes d'un tableau (« Formation initiale | Manipulateurs | Médecins »)
+      entetes = (intitules || (signal && enTeteColore)) ? Object.fromEntries(autres.map(x => [x.c, x.t])) : null;
+      if (entetes && !enTeteQ) enTeteQ = q;
+      theme = q; dernierTitre = true; continue;
+    }
+    const reponse = entetes && autres.length > 1
+      ? autres.map(x => (entetes[x.c] ? entetes[x.c] + ' : ' : '') + x.t).join(' | ')
+      : autres.map(x => x.t).join(' | ');
+    // Sans signal de couleur, une ligne sans réponse peut être un titre : tranché ensuite en comparant les candidats
+    const item = { question: q, reponse, detail: '', theme, documentation: '', _titre: !signal && !autres.length, _sur: signal };
+    if (item._titre) { theme = q.length <= 90 ? q : theme; entetes = null; }
+    dernierTitre = item._titre;
+    items.push(item);
+  }
+  if (items.filter(it => !it._titre).length < 3) return null;
+  const rep = items.filter(it => it.reponse).length;
+  return { items, stats: { total: items.length, answered: rep, empty: items.length - rep }, enTeteQ };
+}
+
+/**
+ * Écarte les titres de rubrique d'un ensemble de questionnaires techniques : une ligne à laquelle aucun
+ * candidat du lot n'a répondu est un titre, pas une question. Pour un candidat seul sur son lot, une
+ * ligne sans réponse n'est gardée comme question que si elle se termine par « ? » ou « : ».
+ */
+function elaguerTitres(results) {
+  const cle = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const feuille = sec => String(sec.sheetSource || '').replace(/\s*\(?\d+\)?$/, '').trim().toLowerCase();
+  const vu = new Map(); // lot|feuille|question → { fournisseurs, repondu }
+  for (const r of results) for (const sec of Object.values(r.sections || {})) for (const it of sec.items || []) {
+    const k = (sec.lotNum ?? 0) + '|' + feuille(sec) + '|' + cle(it.question);
+    if (!vu.has(k)) vu.set(k, { f: new Set(), rep: 0 });
+    const e = vu.get(k); e.f.add(r.fournisseurBase || r.fournisseur); if (String(it.reponse || '').trim()) e.rep++;
+  }
+  // Tableau libre : feuille où le candidat liste ses propres éléments (consommables captifs, algorithmes…).
+  // Ses lignes ne sont pas des questions : d'un candidat à l'autre, presque aucune n'est commune.
+  const groupes = new Map();
+  for (const r of results) for (const sec of Object.values(r.sections || {})) {
+    const g = (sec.lotNum ?? 0) + '|' + feuille(sec);
+    if (!groupes.has(g)) groupes.set(g, []);
+    groupes.get(g).push({ r, sec });
+  }
+  for (const membres of groupes.values()) {
+    const fournisseurs = new Set(membres.map(x => x.r.fournisseurBase || x.r.fournisseur));
+    const g0 = (membres[0].sec.lotNum ?? 0) + '|' + feuille(membres[0].sec);
+    let libre;
+    if (fournisseurs.size >= 2) {
+      const cles = [...vu.entries()].filter(([k]) => k.startsWith(g0 + '|'));
+      libre = cles.length >= 5 && cles.filter(([, e]) => e.f.size >= 2).length / cles.length < 0.25;
+    } else {
+      libre = membres.some(x => /^(?:d[ée]signation|r[ée]f[ée]rence|type de|nom\b|libell[ée]|article)/i.test(x.sec.enTeteTableau || ''));
+    }
+    if (libre) for (const x of membres) x.sec.tableauLibre = true;
+  }
+  for (const r of results) for (const [k0, sec] of Object.entries(r.sections || {})) {
+    if (sec.tableauLibre) { sec.items = (sec.items || []).map(({ _titre, _sur, ...it }) => it); const n = sec.items.length; sec.stats = { total: n, answered: n, empty: 0 }; continue; }
+    sec.items = (sec.items || []).filter(it => {
+      if (String(it.reponse || '').trim() || it._sur) return true; // « _sur » : question identifiée par sa mise en forme
+      const e = vu.get((sec.lotNum ?? 0) + '|' + feuille(sec) + '|' + cle(it.question));
+      if (e && e.rep > 0) return true;                               // un autre candidat y a répondu : vraie question, restée sans réponse ici
+      if (e && e.f.size >= 2) return false;                          // personne n'y répond : titre de rubrique
+      return /[?:]\s*$/.test(String(it.question || ''));            // candidat seul sur le lot : indice typographique
+    }).map(({ _titre, _sur, ...it }) => it);
+    const rep = sec.items.filter(it => String(it.reponse || '').trim()).length;
+    sec.stats = { total: sec.items.length, answered: rep, empty: sec.items.length - rep };
+    if (!sec.items.length) delete r.sections[k0];
+  }
+  return results;
+}
+
+/**
  * Traite un fichier questionnaire (QT ou RSE).
  * @param {string} docType - 'QT' | 'RSE'
  * @returns {Promise<{fournisseur, sourceFile, sections, meta}>}
  */
-export async function processQuestionnaireFile(fileHandle, filename, docType, marcheId) {
-  const wb = await readWorkbook(fileHandle);
+export async function processQuestionnaireFile(fileHandle, filename, docType, marcheId, { lotDossier = null } = {}) {
+  const wb = await readWorkbook(fileHandle, docType === 'QT' ? { cellStyles: true } : {});
+  // Lot écrit en tête d'une feuille (« Lot 12 : Système de gestion d'images ») : vaut pour tout le classeur
+  let lotEnTete = null;
+  if (docType === 'QT') {
+    for (const sn of wb.SheetNames) {
+      const debut = sheetToMatrix(wb.Sheets[sn]).slice(0, 16);
+      const c = debut.flat().find(v => typeof v === 'string' && /^\s*lot\s*(?:n[°o]\s*)?\d{1,2}\s*(?:[:\-–—]|$)/i.test(v));
+      if (c) { lotEnTete = parseInt(c.match(/\d+/)[0], 10); break; }
+    }
+  }
   const fournisseur = fournisseurFromFilename(filename);
   const sections = {};
   let totalConf = 0, sheetCount = 0;
@@ -698,12 +837,12 @@ export async function processQuestionnaireFile(fileHandle, filename, docType, ma
     const ws = wb.Sheets[sheetName];
     const { headers, dataRows, headerRowIdx } = normalizeSheet(ws);
 
-    let items = [], stats = { total: 0, answered: 0, empty: 0 }, confidence = 0;
+    let items = [], stats = { total: 0, answered: 0, empty: 0 }, confidence = 0, enTeteTableau = '';
 
-    // 1. Template Unicancer dédié (QT) — couvre tous les fournisseurs analysés
+    // 1. Questionnaire technique : lecture structurelle (colonne des questions, réponses à droite)
     if (docType === 'QT') {
-      const u = extractUnicancerQt(ws);
-      if (u) { items = u.items; stats = u.stats; confidence = 0.95; }
+      const u = extractQtStructure(ws) || extractUnicancerQt(ws);
+      if (u) { items = u.items; stats = u.stats; confidence = 0.95; enTeteTableau = u.enTeteQ || ''; }
     }
     if (docType === 'RSE') {
       const u = extractUnicancerRse(ws);
@@ -757,7 +896,8 @@ export async function processQuestionnaireFile(fileHandle, filename, docType, ma
     // Questionnaire technique remis en un fichier par lot (« QTL_Lot10_… », « PPE047_L13_… ») dont les
     // feuilles sont des chapitres : le lot vient du nom du fichier, et chaque chapitre reste distinct par lot.
     const lotFichier = !lotMatch && docType === 'QT'
-      ? (fileLotNum || parseInt((filename.match(/(?:^|[\s_\-])L0?(\d{1,2})(?=[\s_\-.])/) || [])[1] || '0', 10) || null)
+      // Dans l'ordre : nom du fichier, lot écrit dans la feuille, dossier « Lot N » qui contient le fichier
+      ? (fileLotNum || parseInt((filename.match(/(?:^|[\s_\-])L0?(\d{1,2})(?=[\s_\-.])/) || [])[1] || '0', 10) || lotEnTete || lotDossier || null)
       : null;
     const sectionKey = lotMatch ? `lot${lotMatch[1]}` : (lotFichier ? `lot${lotFichier} · ${sheetName}` : sheetName);
 
@@ -767,6 +907,7 @@ export async function processQuestionnaireFile(fileHandle, filename, docType, ma
       items,
       stats,
       mappingConfidence: confidence,
+      enTeteTableau,
     };
     totalConf += confidence;
     sheetCount++;
@@ -793,7 +934,7 @@ export async function processQuestionnaireFolder(rootHandle, subdirName, docType
     const { name, handle } = files[i];
     onProgress(`${i + 1}/${files.length} — ${name}`);
     try {
-      const r = await processQuestionnaireFile(handle, name, docType, marcheId);
+      const r = await processQuestionnaireFile(handle, name, docType, marcheId, { lotDossier: files[i]._lotDossier ?? null });
       r._nomOriginal = files[i]._originalName || name;
       results.push(r);
     } catch (e) {
@@ -804,6 +945,7 @@ export async function processQuestionnaireFolder(rootHandle, subdirName, docType
       });
     }
   }
+  if (docType === 'QT') elaguerTitres(results);
   // Plusieurs fichiers pour un même fournisseur : les sections sont fusionnées (la plus répondue gagne),
   // sauf quand deux fichiers répondent au même lot : ce sont alors une offre de base et ses variantes.
   return repartirVariantes(
@@ -818,6 +960,7 @@ export async function processQuestionnaireFolder(rootHandle, subdirName, docType
   );
 }
 
+export { elaguerTitres };
 export { mapQuestionnaireHeaders, applyQuestionnaireMapping } from './mappers/questionnaireMapper.js';
 export { mapBpuHeaders, applyBpuMapping } from './mappers/bpuMapper.js';
 export { normalizeSheet } from './normalize.js';
