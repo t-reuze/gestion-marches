@@ -221,7 +221,7 @@ function parseAnalyseExcel(wb) {
 
 // FOLDER PICKER ZONE
 
-function FolderPickerZone({ onScan, scanning, scanProgress, dirPath, warning, nbFournisseurs, onBundle, bundling, bundleProgress, onDropFolder }) {
+function FolderPickerZone({ onScan, scanning, scanProgress, dirPath, warning, nbFournisseurs, onBundle, bundling, bundleProgress, onDropFolder, onCancel }) {
   const supportsApi = typeof window !== 'undefined' && 'showDirectoryPicker' in window;
   const [dragOver, setDragOver] = React.useState(false);
 
@@ -293,13 +293,15 @@ function FolderPickerZone({ onScan, scanning, scanProgress, dirPath, warning, nb
                   <div style={{ fontSize:11, color:"var(--text-muted)", marginBottom:2 }}>Dossier :</div>
                   <code style={{ background:"var(--bg)", border:"1px solid var(--border)", padding:"4px 10px", borderRadius:5, fontSize:12 }}>{dirPath}</code>
                 </div>
-                <button className="btn btn-primary" onClick={() => onScan('scan')} disabled={scanning}>
-                  {scanning ? scanProgress : 'Analyser'}
+                <button className="btn btn-primary" onClick={() => onScan('scan')} disabled={scanning}
+                  style={{ maxWidth: 420, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {scanning ? (scanProgress || 'Analyse en cours…') : 'Analyser'}
                 </button>
-                <button className="btn btn-outline" onClick={onBundle} disabled={bundling || scanning}
-                  title="Réorganise les réponses fournisseurs en dossiers par type de document et télécharge un .zip">
-                  {bundling ? (bundleProgress || 'Création du zip…') : '📦 Ranger & télécharger zip'}
-                </button>
+                {scanning && onCancel && (
+                  <button className="btn btn-outline" onClick={onCancel} title="Arrête l'analyse en cours">Annuler</button>
+                )}
+                {/* L'archive « par type de document » a été retirée : elle ne suivait pas la structure du SharePoint
+                    (Offre / Notification / Avenants) et faisait doublon avec l'étape « Publier aux centres ». */}
               </>
             )}
             {nbFournisseurs > 0 && !scanning && (
@@ -1917,6 +1919,14 @@ export default function AnalyseMarche() {
   const [pipe, setPipe] = useState(() => { const r = lirePipeline(id); return r ? { etat: 'fini', message: '', res: r, version: 1 } : { etat: 'attente', message: '', res: null, version: 0 }; });
   const pipeEnCours = useRef(false);
 
+  // Annulation : le suivi d'avancement lève une erreur dès que l'acheteur a cliqué sur « Annuler »
+  const annulation = useRef(false);
+  const suivre = poser => m => {
+    if (annulation.current) { const e = new Error('Analyse annulée'); e.name = 'AbortError'; throw e; }
+    poser(m);
+  };
+  function annulerAnalyse() { annulation.current = true; setScanProgress('Annulation…'); setPipe(p => (p.etat === 'encours' ? { ...p, message: { ...(typeof p.message === 'object' ? p.message : {}), detail: 'annulation…' } } : p)); }
+
   function notesDejaSaisies() {
     try {
       const sv = JSON.parse(localStorage.getItem('gm-notation-' + id) || 'null');
@@ -1939,9 +1949,10 @@ export default function AnalyseMarche() {
   async function demarrerPipeline(handle) {
     if (!handle || pipeEnCours.current) return;
     pipeEnCours.current = true;
-    setPipe(p => ({ ...p, etat: 'encours', message: 'Lecture des prix…' }));
+    setPipe(p => ({ ...p, etat: 'encours', message: { n: 1, total: 4, libelle: 'Prix', detail: 'recherche des fichiers…' } }));
     try {
-      const res = await lancerPipelineOffres({ dirHandle: handle, marcheId: id, onEtape: m => setPipe(p => ({ ...p, message: m })) });
+      const res = await lancerPipelineOffres({ dirHandle: handle, marcheId: id, onEtape: suivre(m => setPipe(p => ({ ...p, message: m }))) });
+      if (annulation.current) { annulation.current = false; pipeEnCours.current = false; setPipe(p => ({ ...p, etat: 'attente', message: '' })); return; }
       primeBpuCache(id, res.bpu, res.qt);
       primeQuestionnaireCache(id, 'QT', res.qt);
       primeQuestionnaireCache(id, 'RSE', res.rse);
@@ -1975,7 +1986,8 @@ export default function AnalyseMarche() {
     let root = dirHandle;
     if (action === 'pick') {
       try {
-        root = await window.showDirectoryPicker({ mode: 'readwrite' });
+        // Lecture seule : l'analyse ne fait que lire, et le dossier peut être sur le serveur des achats
+        root = await window.showDirectoryPicker({ mode: 'read' });
         setDirHandle(root);
         setDirPath(root.name);
         setAnnuaire([]); setEdits({}); setDirWarning('');
@@ -1984,9 +1996,10 @@ export default function AnalyseMarche() {
       } catch (e) { if (e.name !== 'AbortError') console.error(e); return; }
     }
     if (!root) return;
-    setScanning(true); setAnnuaire([]); setEdits({});
+    annulation.current = false;
+    setScanning(true); setAnnuaire([]); setEdits({}); setScanProgress('Ouverture du dossier…');
     try {
-      const { rows, warning, docLabels } = await scanAnnuaire(root, config, setScanProgress);
+      const { rows, warning, docLabels } = await scanAnnuaire(root, config, suivre(setScanProgress));
       setAnnuaire(rows);
       // Persiste pour la page Contacts (annuaire fournisseurs aggregé)
       try {
@@ -2005,11 +2018,12 @@ export default function AnalyseMarche() {
       else if (!rows.length) setDirWarning('Aucun fournisseur détecté — le dossier doit contenir un sous-dossier par fournisseur avec ses fichiers de réponse (QT, BPU, RSE…).');
       else setDirWarning('');
     } catch (e) {
-      console.error(e);
-      setDirWarning('Échec de l\'analyse : ' + (e?.message || e) + '. Resélectionnez le dossier puis relancez.');
+      if (e?.name === 'AbortError' || annulation.current) { setAnnuaire([]); setDirWarning('Analyse annulée. Cliquez sur « Analyser » pour la relancer.'); }
+      else { console.error(e); setDirWarning('Échec de l\'analyse : ' + (e?.message || e) + '. Resélectionnez le dossier puis relancez.'); }
     }
     setScanning(false); setScanProgress('');
-    // Prix et questionnaires sont lus dans la foulée, sans clic
+    // Prix et questionnaires sont lus dans la foulée, sans clic (sauf si l'analyse vient d'être annulée)
+    if (annulation.current) { annulation.current = false; return; }
     demarrerPipeline(root);
   }
 
@@ -2033,9 +2047,10 @@ export default function AnalyseMarche() {
     setDirPath(handle.name);
     setAnnuaire([]); setEdits({}); setDirWarning('');
     // Run scan immediately with the handle (state won't be updated yet)
-    setScanning(true); setScanProgress('');
+    annulation.current = false;
+    setScanning(true); setScanProgress('Ouverture du dossier…');
     try {
-      const { rows, warning, docLabels } = await scanAnnuaire(handle, config, setScanProgress);
+      const { rows, warning, docLabels } = await scanAnnuaire(handle, config, suivre(setScanProgress));
       setAnnuaire(rows);
       try {
         const fournisseurs = rows.map(r => ({
@@ -2053,11 +2068,12 @@ export default function AnalyseMarche() {
       else if (!rows.length) setDirWarning('Aucun fournisseur détecté — le dossier doit contenir un sous-dossier par fournisseur avec ses fichiers de réponse (QT, BPU, RSE…).');
       else setDirWarning('');
     } catch (e) {
-      console.error(e);
-      setDirWarning('Échec de l\'analyse : ' + (e?.message || e) + '. Resélectionnez le dossier puis relancez.');
+      if (e?.name === 'AbortError' || annulation.current) { setAnnuaire([]); setDirWarning('Analyse annulée. Cliquez sur « Analyser » pour la relancer.'); }
+      else { console.error(e); setDirWarning('Échec de l\'analyse : ' + (e?.message || e) + '. Resélectionnez le dossier puis relancez.'); }
     }
     setScanning(false); setScanProgress('');
-    // Prix et questionnaires sont lus dans la foulée, sans clic
+    // Prix et questionnaires sont lus dans la foulée, sans clic (sauf si l'analyse vient d'être annulée)
+    if (annulation.current) { annulation.current = false; return; }
     demarrerPipeline(handle);
   }
 
@@ -2132,8 +2148,8 @@ export default function AnalyseMarche() {
   // ── Navigation : trois étapes, avec des sous-vues pour la comparaison ──
   const ETAPES = [
     { id: 'pieces',   n: 1, label: 'Pièces reçues',        desc: 'Qui a fourni quoi, pièces manquantes, relances', defaut: '__synthese__' },
-    { id: 'comparer', n: 2, label: 'Comparer les offres',  desc: 'Prix et réponses lus automatiquement, notation, exports', defaut: '__bpu_std__' },
-    { id: 'diffuser', n: 3, label: 'Diffuser aux centres', desc: 'Classement et copie vers le SharePoint des CLCC', defaut: '__classement__' },
+    { id: 'comparer', n: 2, label: 'Prix et questionnaires', desc: 'Les prix et les réponses de tous les candidats, lus automatiquement et exportables', defaut: '__bpu_std__' },
+    { id: 'diffuser', n: 3, label: 'Publier aux centres',  desc: 'Après attribution : copier les pièces du marché dans le SharePoint de chaque centre', defaut: '__classement__' },
   ];
   const COMPARAISONS = [
     { id: '__bpu_std__',   label: 'Prix',                    desc: 'Bordereaux de prix unitaires (BPU) : les prix de tous les candidats, article par article, dans un même tableau.' },
@@ -2171,6 +2187,7 @@ export default function AnalyseMarche() {
         bundling={bundling}
         bundleProgress={bundleProgress}
         onDropFolder={handleDropFolder}
+        onCancel={annulerAnalyse}
       />
 
       {/* Étapes du module */}
@@ -2192,6 +2209,28 @@ export default function AnalyseMarche() {
           );
         })}
       </div>
+      {pipe.etat === 'encours' && (() => {
+        const m = typeof pipe.message === 'object' && pipe.message ? pipe.message : { n: 1, total: 4, libelle: '', detail: String(pipe.message || '') };
+        const f = (m.detail.match(/(\d+)\s*\/\s*(\d+)/) || []).slice(1).map(Number);
+        const part = f.length === 2 && f[1] > 0 ? Math.min(f[0] / f[1], 1) : 0;
+        const global = Math.round(((m.n - 1) + part) / m.total * 100);
+        return (
+          <div role="status" style={{ background: '#fff7ed', border: '2px solid var(--orange)', borderRadius: 12, padding: '12px 16px', marginBottom: 12 }}>
+            <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+              <span style={{ width: 18, height: 18, borderRadius: 9, border: '3px solid #fdba74', borderTopColor: 'var(--orange)', animation: 'spin 0.9s linear infinite', flexShrink: 0 }} />
+              <span style={{ fontSize: 15, fontWeight: 700, color: '#7c2d12' }}>Lecture des prix et des questionnaires — étape {m.n} sur {m.total} : {m.libelle}</span>
+              <span style={{ fontSize: 15, fontWeight: 700, color: '#7c2d12', marginLeft: 'auto' }}>{global} %</span>
+              <button className="btn btn-sm" onClick={annulerAnalyse}>Annuler</button>
+            </div>
+            <div style={{ height: 8, borderRadius: 4, background: '#fed7aa', overflow: 'hidden', margin: '10px 0 6px' }}>
+              <div style={{ width: global + '%', height: '100%', background: 'var(--orange)', transition: 'width .3s' }} />
+            </div>
+            <div style={{ fontSize: 13, color: '#7c2d12', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.detail}</div>
+            <div style={{ fontSize: 12.5, color: '#9a3412', marginTop: 2 }}>Vous pouvez consulter « Pièces reçues » pendant ce temps. Les onglets Prix et Questionnaires se rempliront à la fin, la notation aussi.</div>
+            <style>{'@keyframes spin { to { transform: rotate(360deg); } }'}</style>
+          </div>
+        );
+      })()}
       <div style={{ textAlign: 'right', marginBottom: 12 }}>
         <button onClick={() => setActiveTab('__qc__')} style={{ background: 'none', border: 'none', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12, color: etapeActive === 'outils' ? 'var(--orange-h)' : 'var(--text-3)', textDecoration: 'underline' }}>
           Outil : mesurer la fiabilité de la détection (contrôle qualité)
@@ -2208,8 +2247,8 @@ export default function AnalyseMarche() {
         return (
           <div className="card" style={{ marginBottom: 14 }}>
             <div className="card-body" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-              {pipe.etat === 'encours' && <span style={{ fontSize: 13, color: 'var(--text-2)' }}>Lecture automatique des offres… {pipe.message}</span>}
-              {pipe.etat === 'erreur' && <span style={{ fontSize: 13, color: '#b91c1c' }}>Lecture des offres impossible : {pipe.message}</span>}
+              {pipe.etat === 'encours' && <span style={{ fontSize: 13.5, color: 'var(--text)', fontWeight: 600 }}>Lecture automatique en cours : l'avancement est affiché dans le bandeau orange ci-dessus. Les résultats apparaîtront ici.</span>}
+              {pipe.etat === 'erreur' && <span style={{ fontSize: 13, color: '#b91c1c' }}>Lecture des offres impossible : {String(pipe.message)}</span>}
               {pipe.etat === 'attente' && <span style={{ fontSize: 13, color: 'var(--text-3)' }}>{dirHandle ? 'Les prix et questionnaires seront lus dès que le dossier aura été analysé.' : 'Sélectionnez le dossier des offres : prix et questionnaires sont lus automatiquement.'}</span>}
               {pipe.etat === 'fini' && r && (<>
                 <span style={{ fontSize: 13, color: 'var(--text-2)', fontWeight: 600 }}>Lu automatiquement :</span>
@@ -2222,8 +2261,12 @@ export default function AnalyseMarche() {
                   <button className="btn btn-sm" onClick={() => demarrerPipeline(dirHandle)}>{pipe.etat === 'fini' ? 'Relire' : 'Lire les offres'}</button>
                 )}
                 <button className="btn btn-primary" disabled={!(r && r.qt > 0)} onClick={commencerNotation}
-                  title="Ouvre la notation avec les réponses de tous les questionnaires techniques">Commencer la notation</button>
+                  title="Ouvre l'étape « Notation » de la frise, déjà alimentée par les réponses de tous les questionnaires techniques">Passer à la notation →</button>
               </span>
+            </div>
+            <div className="card-body" style={{ borderTop: '1px solid var(--border)', fontSize: 12.5, color: 'var(--text-3)' }}>
+              Cette étape sert à <strong>consulter et exporter</strong> ce que les candidats ont remis : leurs prix et leurs réponses aux questionnaires, mis côte à côte.
+              On n'y note rien. La <strong>notation</strong> se fait à l'étape « Notation » de la frise en haut de page, qui reprend automatiquement ces mêmes réponses.
             </div>
             {pipe.etat === 'fini' && r && (
               <div className="card-body" style={{ borderTop: '1px solid var(--border)', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -2250,7 +2293,7 @@ export default function AnalyseMarche() {
       )}
 
       {activeTab === "__synthese__" && (
-        <SyntheseOffresTab annuaire={annuaire} edits={edits} marche={marche || { id }} dirHandle={dirHandle} setCell={setCell}
+        <SyntheseOffresTab annuaire={annuaire} edits={edits} marche={marche || { id }} dirHandle={dirHandle} setCell={setCell} lecture={pipe.res}
           docLabels={(dynDocLabels || config.docLabels) || []}
           renderTableau={() => (
             <AnnuaireTab annuaire={annuaire} edits={edits} setCell={setCell}
@@ -2259,15 +2302,15 @@ export default function AnalyseMarche() {
       )}
 
       {activeTab === "__bpu_std__" && (
-        <StandardisationBpuTab key={'bpu' + pipe.version} dirHandle={dirHandle} marcheId={id} />
+        <StandardisationBpuTab key={'bpu' + pipe.version} dirHandle={dirHandle} marcheId={id} lectureEnCours={pipe.etat === 'encours'} />
       )}
 
       {activeTab === "__qt_std__" && (
-        <StandardisationQuestionnaireTab key={'qt' + pipe.version} dirHandle={dirHandle} marcheId={id} subdir="QT" docType="QT" label="QT" />
+        <StandardisationQuestionnaireTab key={'qt' + pipe.version} dirHandle={dirHandle} marcheId={id} subdir="QT" docType="QT" label="QT" lectureEnCours={pipe.etat === 'encours'} />
       )}
 
       {activeTab === "__rse_std__" && (
-        <StandardisationQuestionnaireTab key={'rse' + pipe.version} dirHandle={dirHandle} marcheId={id} subdir="RSE" docType="RSE" label="RSE" />
+        <StandardisationQuestionnaireTab key={'rse' + pipe.version} dirHandle={dirHandle} marcheId={id} subdir="RSE" docType="RSE" label="RSE" lectureEnCours={pipe.etat === 'encours'} />
       )}
 
       {activeTab === "__qc__" && (

@@ -192,8 +192,8 @@ export function applyBpuMapping(dataRows, mapping) {
     };
 
     // Prix exprimé en toutes lettres : « inclus dans l'offre de base », « offert », « gratuit »
-    const enLettres = ['puHT', 'totalHT'].map(k => (k in mapping ? String(row[mapping[k]] ?? '') : '')).find(t => /inclus|offert|gratuit|sans surco[uû]t|compris/i.test(t));
-    if (enLettres) ligne.mention = 'inclus';
+    const enLettres = ['puHT', 'totalHT'].map(k => (k in mapping ? String(row[mapping[k]] ?? '') : '')).find(t => /inclus|offert|gratuit|sans surco[uû]t|compris|non disponible|sur devis|voir ci|sans objet|n[ée]ant|non concern|non applicable/i.test(t));
+    if (enLettres) ligne.mention = /inclus|offert|gratuit|compris|sans surco/i.test(enLettres) ? 'inclus' : enLettres.trim().slice(0, 40).toLowerCase();
 
     const hasDesignation = typeof ligne.designation === 'string' && ligne.designation.trim();
     // Une ligne est chiffrée si elle porte un prix unitaire, un prix remisé (certains candidats ne

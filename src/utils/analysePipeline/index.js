@@ -92,8 +92,8 @@ async function listXlsxInSubdir(rootHandle, subdirName) {
     if (depth > 6) return;
     for await (const [name, handle] of dir.entries()) {
       if (handle.kind === 'directory') {
-        if (name.startsWith('.') || SKIP_DIRS.has(norm(name))) {
-          continue;
+        if (name.startsWith('.') || SKIP_DIRS.has(norm(name)) || /^\d{0,2}[\s_\-]*(?:zips?|archives?)$/i.test(name.trim())) {
+          continue; // dossiers techniques et archives des plis (« 00 zip »)
         }
         // Détecte les dossiers "complément XX Fournisseur" → rattache au fournisseur de base
         const resolvedName = extractComplementBase(name) || name;

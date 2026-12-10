@@ -391,3 +391,67 @@ export function resumeJournal(journal) {
   for (const j of journal) { const k = j.statut.split(' :')[0]; out[k] = (out[k] || 0) + 1; }
   return out;
 }
+
+// ─── Positionnement des centres sur les marchés ───────────────────────────────
+
+/** Clé d'un marché dans la bibliothèque : son code (« PPE037 ») s'il en a un, sinon son nom normalisé.
+ *  Les centres nomment le même marché de dix façons différentes ; le code, lui, ne varie pas. */
+export const cleMarche = name => codePrefix(name) || normFolder(name);
+
+/**
+ * Lit la bibliothèque « Marchés attribués » et relève, pour chaque marché et chaque centre :
+ * le dossier existe-t-il, combien de fichiers contient-il, un mandat y est-il déposé, quelles rubriques.
+ * Lecture seule. `adapter.listEntries(dir)` → [{ name, kind: 'file' | 'directory', handle }].
+ * @param {object} p
+ * @param {string} [p.marche]  ne relever que ce marché (nom ou code) ; sinon tous
+ * @returns {Promise<{ marches: Array<{ cle, libelle, famille, parCentre: Object<string, {dossier, fichiers, mandat, rubriques}> }> }>}
+ */
+export async function releverPositionnement({ adapter, libRoot, clccs, marche = '', onProgress = () => {} }) {
+  const cible = marche ? cleMarche(marche) : null;
+  const marches = new Map();
+  const compter = async (dir, chemin = '', prof = 0) => {
+    let fichiers = 0, mandat = false;
+    if (prof > 6) return { fichiers, mandat };
+    for (const e of await adapter.listEntries(dir)) {
+      if (e.kind === 'file') {
+        if (/^(desktop\.ini|thumbs\.db)$/i.test(e.name) || e.name.startsWith('~')) continue;
+        fichiers++;
+        if (/mandat/i.test(chemin + '/' + e.name)) mandat = true;
+      } else {
+        const r = await compter(e.handle, chemin + '/' + e.name, prof + 1);
+        fichiers += r.fichiers; mandat = mandat || r.mandat;
+      }
+    }
+    return { fichiers, mandat };
+  };
+  for (let i = 0; i < clccs.length; i++) {
+    const clcc = clccs[i];
+    onProgress(`${i + 1}/${clccs.length} — ${clcc}`);
+    const dCentre = await adapter.getDir(libRoot, clcc, false);
+    if (!dCentre) continue;
+    for (const fam of (await adapter.listEntries(dCentre)).filter(e => e.kind === 'directory')) {
+      for (const m of (await adapter.listEntries(fam.handle)).filter(e => e.kind === 'directory')) {
+        if (/mandats? de rattachement/i.test(m.name)) continue; // mandats généraux, pas un marché
+        const cle = cleMarche(m.name);
+        if (cible && cle !== cible) continue;
+        const k = fam.name + '|' + cle;
+        if (!marches.has(k)) marches.set(k, { cle, libelle: m.name, famille: fam.name, noms: {}, parCentre: {} });
+        const fiche = marches.get(k);
+        fiche.noms[m.name] = (fiche.noms[m.name] || 0) + 1;
+        const { fichiers, mandat } = await compter(m.handle);
+        const rubriques = (await adapter.listEntries(m.handle)).filter(e => e.kind === 'directory').map(e => e.name);
+        const prec = fiche.parCentre[clcc]; // un centre peut avoir deux dossiers pour le même marché (variantes de nom)
+        fiche.parCentre[clcc] = { dossier: prec ? prec.dossier : m.name, fichiers: (prec?.fichiers || 0) + fichiers, mandat: !!prec?.mandat || mandat, rubriques: [...new Set([...(prec?.rubriques || []), ...rubriques])] };
+      }
+    }
+  }
+  const liste = [...marches.values()].map(f => {
+    // Libellé retenu : la variante de nom la plus fréquente chez les centres
+    f.libelle = Object.entries(f.noms).sort((a, b) => b[1] - a[1])[0][0];
+    return f;
+  }).sort((a, b) => a.famille.localeCompare(b.famille) || a.libelle.localeCompare(b.libelle, 'fr', { numeric: true }));
+  return { marches: liste };
+}
+
+/** État d'un centre sur un marché : 'mandat' | 'dossier' (fichiers sans mandat) | 'vide' | 'absent'. */
+export const etatCentre = c => !c ? 'absent' : c.mandat ? 'mandat' : c.fichiers > 0 ? 'dossier' : 'vide';

@@ -64,12 +64,13 @@ export async function removeFolderHandle(marcheId) {
 /**
  * Vérifie si on a encore la permission d'accéder au dossier
  */
-export async function verifyPermission(handle) {
+export async function verifyPermission(handle, mode = 'read') {
   if (!handle) return false;
   try {
-    const perm = await handle.queryPermission({ mode: 'readwrite' });
+    // Lecture seule par défaut : seul un écran qui doit écrire demande explicitement 'readwrite'
+    const perm = await handle.queryPermission({ mode });
     if (perm === 'granted') return true;
-    const req = await handle.requestPermission({ mode: 'readwrite' });
+    const req = await handle.requestPermission({ mode });
     return req === 'granted';
   } catch {
     return false;

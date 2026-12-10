@@ -13,10 +13,14 @@ import { extractContactFromDocxFile, extractAllContactsFromDocxFile } from './an
 
 // ─── Helpers fichiers ─────────────────────────────────────────────────────────
 
+/** Dossier d'archives des plis (« 00 zip », « Archives ») : doublon des offres dézippées, jamais un fournisseur. */
+export const estDossierArchives = name => /^\d{0,2}[\s_\-]*(?:zips?|archives?)$/i.test(String(name || '').trim());
+
 export async function getAllFiles(dirHandle, path = '') {
   const files = [];
   for await (const [name, handle] of dirHandle.entries()) {
     if (name.startsWith('~') || name.startsWith('.')) continue;
+    if (handle.kind === 'directory' && estDossierArchives(name)) continue;
     const fullPath = path ? path + '/' + name : name;
     if (handle.kind === 'file') files.push({ name, path: fullPath, handle });
     else files.push(...await getAllFiles(handle, fullPath));
@@ -27,7 +31,7 @@ export async function getAllFiles(dirHandle, path = '') {
 export async function getSubdirs(dirHandle) {
   const dirs = [];
   for await (const [name, handle] of dirHandle.entries()) {
-    if (handle.kind === 'directory' && !name.startsWith('.')) dirs.push({ name, handle });
+    if (handle.kind === 'directory' && !name.startsWith('.') && !estDossierArchives(name)) dirs.push({ name, handle });
   }
   return dirs.sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -1148,6 +1152,8 @@ export async function scanAnnuaire(rootHandle, config, onProgress = () => {}) {
       if (!reqCols.length) {
         for (const r of dataRows) {
           if (r.slice(1).some((v, i) => !templateCols.has(i + 1) && isNum(v))) continue;
+          // Réponse en toutes lettres du candidat : la ligne est renseignée, ce n'est pas un prix manquant
+          if (r.some(v => /inclus|offert|gratuit|compris|sans surco[uû]t|non disponible|sur devis|voir ci|sans objet|n[ée]ant|non concern|non applicable/i.test(String(v ?? '')))) { filledLines++; continue; }
           const libelles = r.filter(v => { const t = String(v ?? '').trim(); return t && !isNum(v) && t.length <= 120; });
           if (libelles.length >= 3) articlesSansPrix++;
         }
@@ -1351,9 +1357,11 @@ export async function scanAnnuaire(rootHandle, config, onProgress = () => {}) {
   }
 
   let processedAny = false;
+  let rang = 0;
   for (const { dirName, dirHandle } of supplierFolders) {
     const norm = normSupName(dirName);
     if (SKIP_FALLBACK.has(norm)) continue;
+    onProgress(`Lecture des classeurs — ${++rang}/${supplierFolders.length} — ${dirName}`);
     const files = await getAllFiles(dirHandle);
     // Lots découverts dans le rangement du fournisseur : sous-dossier « Lot 13_… », « LOT 1 et 3 »
     // (le fournisseur est alors positionné sur ce lot) ou acte d'engagement nommant le lot.
@@ -1408,7 +1416,7 @@ export async function scanAnnuaire(rootHandle, config, onProgress = () => {}) {
   }
 
   // Scan PDF
-  onProgress('Scan PDFs…');
+  onProgress('Recherche des pièces dans les noms de fichiers…');
   const SKIP_DIRS = new Set([
     'standardises', 'compilation', '__pycache__',
     'qt', 'bpu', 'rse', 'chiffrage',

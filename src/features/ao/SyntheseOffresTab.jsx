@@ -10,7 +10,6 @@
  *   - préparation de la demande de compléments.
  */
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { processQuestionnaireFolder } from '../../utils/analysePipeline/index.js';
 import { extractTextFromFile } from '../../utils/analysePipeline/pdfContact.js';
 import { getAllFiles, detectDocs } from '../../utils/analyseFolder';
 import { groupFiles, compact } from '../../utils/classementClcc';
@@ -102,7 +101,7 @@ const Rond = ({ etat }) => {
   return <span style={{ width: 22, height: 22, borderRadius: 11, background: e.bg, color: e.text, border: `1.5px solid ${e.color}`, fontSize: 12, fontWeight: 800, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{e.signe}</span>;
 };
 
-export default function SyntheseOffresTab({ annuaire, edits = {}, docLabels = [], marche, dirHandle, setCell, renderTableau }) {
+export default function SyntheseOffresTab({ annuaire, edits = {}, docLabels = [], marche, dirHandle, setCell, renderTableau, lecture }) {
   const [filtre, setFiltre] = useState('tous');        // tous | complets | relancer | prix | contact | ecarts
   const [lot, setLot] = useState('');
   const [recherche, setRecherche] = useState('');
@@ -127,26 +126,19 @@ export default function SyntheseOffresTab({ annuaire, edits = {}, docLabels = []
   const [claudeEtat, setClaudeEtat] = useState({ encours: false, message: '', erreur: '' });
 
   // ── Taux de remplissage des questionnaires (lus dans les classeurs, sans Claude) ──
-  const [remplissage, setRemplissage] = useState({});
-  useEffect(() => {
-    if (!dirHandle || !annuaire.length) return;
-    let annule = false;
-    (async () => {
-      const out = {};
-      for (const [label, sousDossier, type] of [['QT', 'QT', 'QT'], ['Questionnaire RSE', 'RSE', 'RSE']]) {
-        try {
-          for (const r of await processQuestionnaireFolder(dirHandle, sousDossier, type, marche?.id || 'x')) {
-            const secs = Object.values(r.sections || {});
-            const t = secs.reduce((a, x) => a + (x.stats?.total || 0), 0), a = secs.reduce((n, x) => n + (x.stats?.answered || 0), 0);
-            if (t > 0) (out[label] ??= {})[compact(r.fournisseur)] = { a, t };
-          }
-        } catch { /* pas de questionnaire de ce type dans le dossier */ }
+  // Repris de la lecture automatique des offres (une seule lecture des fichiers, faite après l'analyse)
+  const remplissage = useMemo(() => {
+    const out = {};
+    for (const [label, rs] of [['QT', lecture?.qt], ['Questionnaire RSE', lecture?.rse]]) {
+      for (const r of rs || []) {
+        if (r.variante) continue; // les variantes ne changent pas l'état de la pièce du fournisseur
+        const secs = Object.values(r.sections || {});
+        const t = secs.reduce((n, x) => n + (x.stats?.total || 0), 0), a = secs.reduce((n, x) => n + (x.stats?.answered || 0), 0);
+        if (t > 0) (out[label] ??= {})[compact(r.fournisseur)] = { a, t };
       }
-      if (!annule) setRemplissage(out);
-    })();
-    return () => { annule = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dirHandle, annuaire.length]);
+    }
+    return out;
+  }, [lecture]);
 
   // ── Pièces exigées proposées par Claude à partir du règlement de consultation ──
   const [rcEtat, setRcEtat] = useState('');
@@ -448,6 +440,37 @@ export default function SyntheseOffresTab({ annuaire, edits = {}, docLabels = []
         {claudeDuDossier && nbEcarts > 0 && <Indicateur label="Doutes de Claude" valeur={nbEcarts} detail={`${avecEcarts.length} fournisseur(s) à arbitrer`} accent="#7c3aed" actif={filtre === 'ecarts'} onClick={() => basculer('ecarts')} />}
       </div>
 
+      {/* Récapitulatif de l'indicateur cliqué : quels fournisseurs, en une ligne chacun */}
+      {filtre !== 'tous' && (() => {
+        const TITRES = { complets: 'Dossiers complets', relancer: 'À relancer', prix: 'Prix incomplets', contact: 'Sans contact', ecarts: 'Doutes de Claude' };
+        const liste = ensembles[filtre];
+        const info = f => filtre === 'relancer' ? `${f.aTraiter.length} pièce(s) : ${f.aTraiter.slice(0, 3).map(p => estLot(p.label) ? p.label : nomLong(p.label).replace(/ \(.*\)$/, '')).join(', ')}${f.aTraiter.length > 3 ? '…' : ''}`
+          : filtre === 'prix' ? f.pieces.filter(p => estLot(p.label) && p.etat !== 'ok').map(p => `${p.label} ${p.etat === 'vide' ? 'sans prix' : 'incomplet' + (fraction(p.valeur) ? ' ' + fraction(p.valeur) : '')}`).join(', ')
+          : filtre === 'ecarts' ? `${f.ecarts.length} pièce(s) à arbitrer`
+          : filtre === 'contact' ? 'aucun contact identifié' : pct(f.taux);
+        return (
+          <div style={{ background: '#fff', border: '1px solid var(--orange)', borderRadius: 12, padding: '12px 14px', marginBottom: 14 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+              <span style={{ fontSize: 14, fontWeight: 700 }}>{TITRES[filtre]} — {liste.length} fournisseur(s)</span>
+              <span style={{ fontSize: 12, color: '#6b7280' }}>Cliquez sur un nom pour ouvrir sa checklist.</span>
+              <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setFiltre('tous')}>Tout afficher ✕</button>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 6 }}>
+              {[...liste].sort((x, y) => x.taux - y.taux || x.nom.localeCompare(y.nom)).map(f => (
+                <button key={f.nom} onClick={() => ouvrir(f.nom)} title={info(f)} style={{ display: 'flex', gap: 8, alignItems: 'center', textAlign: 'left', fontFamily: 'inherit', cursor: 'pointer', padding: '6px 10px', borderRadius: 8, border: '1px solid #e5e7eb', background: '#f9fafb', minWidth: 0 }}>
+                  <span style={{ width: 8, height: 8, borderRadius: 4, flexShrink: 0, background: couleurTaux(f.taux) }} />
+                  <span style={{ minWidth: 0, flex: 1 }}>
+                    <span style={{ display: 'block', fontSize: 13, fontWeight: 700, color: '#111827', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.nom}</span>
+                    <span style={{ display: 'block', fontSize: 11.5, color: '#6b7280', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{info(f)}</span>
+                  </span>
+                </button>
+              ))}
+              {!liste.length && <span style={{ fontSize: 13, color: '#6b7280' }}>Aucun fournisseur dans ce cas.</span>}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Analyse par Claude */}
       <div style={{ background: '#f5f3ff', border: '1px solid #ddd6fe', borderRadius: 12, padding: '12px 16px', marginBottom: 14, display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
         <div style={{ flex: '1 1 320px', minWidth: 0 }}>
@@ -530,6 +553,11 @@ export default function SyntheseOffresTab({ annuaire, edits = {}, docLabels = []
               <input value={recherche} onChange={e => setRecherche(e.target.value)} placeholder="Rechercher un fournisseur…"
                 style={{ width: '100%', padding: '7px 10px', fontSize: 13, border: '1px solid #e5e7eb', borderRadius: 8 }} />
               <div style={{ fontSize: 11.5, color: '#6b7280', marginTop: 6 }}>{visibles.length} sur {fournisseurs.length} — les moins complets d'abord</div>
+              {visibles.length < fournisseurs.length && (
+                <button onClick={() => { setFiltre('tous'); setLot(''); setRecherche(''); }} style={{ marginTop: 6, width: '100%', padding: '5px 8px', borderRadius: 8, border: '1px solid var(--orange)', background: 'var(--orange-soft)', color: 'var(--orange-h)', fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}>
+                  Liste filtrée — afficher les {fournisseurs.length} fournisseurs
+                </button>
+              )}
             </div>
             <div style={{ maxHeight: '68vh', overflowY: 'auto' }}>
               {visibles.map(f => {
@@ -628,7 +656,7 @@ export default function SyntheseOffresTab({ annuaire, edits = {}, docLabels = []
       )}
 
       {/* Tableau de bord interactif */}
-      {vue === 'bord' && <TableauDeBordPieces fournisseurs={fournisseurs} lots={lots} familles={FAMILLES} onOuvrir={ouvrir} />}
+      {vue === 'bord' && <TableauDeBordPieces fournisseurs={ensembles[filtre]} lots={lots} familles={FAMILLES} onOuvrir={ouvrir} />}
     </div>
   );
 }

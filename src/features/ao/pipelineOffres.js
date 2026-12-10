@@ -17,15 +17,18 @@ export const lirePipeline = marcheId => cache.get(marcheId) || null;
  */
 export async function lancerPipelineOffres({ dirHandle, marcheId, onEtape = () => {} }) {
   const res = { dossier: dirHandle?.name || '', bpu: [], qt: [], rse: [], chiffrage: [], erreurs: {} };
+  // onEtape reçoit { n, total, libelle, detail } : de quoi afficher « étape 2 sur 4 » et le fichier en cours
   const etapes = [
-    ['bpu', 'Lecture des prix', () => processBpuFolder(dirHandle, marcheId, m => onEtape('Prix — ' + m))],
-    ['qt', 'Lecture du questionnaire technique', () => processQuestionnaireFolder(dirHandle, 'QT', 'QT', marcheId, m => onEtape('Questionnaire technique — ' + m))],
-    ['rse', 'Lecture du questionnaire RSE', () => processQuestionnaireFolder(dirHandle, 'RSE', 'RSE', marcheId, m => onEtape('Questionnaire RSE — ' + m))],
-    ['chiffrage', 'Lecture des annexes de chiffrage', () => processChiffrageFolder(dirHandle, marcheId, m => onEtape('Chiffrage — ' + m))],
+    ['bpu', 'Prix', m => processBpuFolder(dirHandle, marcheId, m)],
+    ['qt', 'Questionnaire technique', m => processQuestionnaireFolder(dirHandle, 'QT', 'QT', marcheId, m)],
+    ['rse', 'Questionnaire RSE', m => processQuestionnaireFolder(dirHandle, 'RSE', 'RSE', marcheId, m)],
+    ['chiffrage', 'Chiffrage', m => processChiffrageFolder(dirHandle, marcheId, m)],
   ];
-  for (const [cle, libelle, fn] of etapes) {
-    onEtape(libelle + '…');
-    try { res[cle] = await fn(); }
+  for (let i = 0; i < etapes.length; i++) {
+    const [cle, libelle, fn] = etapes[i];
+    const dire = detail => onEtape({ n: i + 1, total: etapes.length, libelle, detail: String(detail || '') });
+    dire('recherche des fichiers…');
+    try { res[cle] = await fn(dire); }
     catch (e) { res.erreurs[cle] = String(e?.message || e); }
   }
   cache.set(marcheId, res);

@@ -5,9 +5,9 @@ import { useMarcheMeta } from '../context/MarcheMetaContext';
 import { marches } from '../data/mockData';
 
 const WORKFLOW_STEPS = [
-  { key: 'sourcing', label: 'Sourcing', num: 1, path: id => '/marche/' + id + '/sourcing' },
-  { key: 'analyse',  label: 'Analyse',  num: 2, path: id => '/marche/' + id + '/analyse' },
-  { key: 'notation', label: 'Notation', num: 3, path: id => '/marche/' + id + '/notation' },
+  // L'étape « Sourcing » n'est pas développée : elle est retirée de la frise (la page existe toujours à son adresse)
+  { key: 'analyse',  label: 'Analyse des offres', num: 1, path: id => '/marche/' + id + '/analyse' },
+  { key: 'notation', label: 'Notation', num: 2, path: id => '/marche/' + id + '/notation' },
 ];
 
 const ACCENT = '#E8501A';

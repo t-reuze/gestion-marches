@@ -54,7 +54,13 @@ export default function TableauDeBordPieces({ fournisseurs, lots, familles, onOu
   const [toutes, setToutes] = useState(false);  // matrice : obligatoires seules ou toutes les pièces
   const [cellule, setCellule] = useState(null); // { f, p }
   const [volet, setVolet] = useState('matrice'); // matrice | contacts
-  const [detailLots, setDetailLots] = useState(lots.length <= 4); // au-delà de 4 lots, une seule colonne « Lots »
+  // Familles de pièces affichées dans le tableau : chacune se coche ou se décoche. Le détail des lots
+  // (une colonne par lot et par acte d'engagement) n'est affiché d'office que s'il y a peu de lots.
+  const [famVisibles, setFamVisibles] = useState(() => new Set(familles.map(f => f.key).filter(k => k !== 'lots' || lots.length <= 4)));
+  const detailLots = famVisibles.has('lots');
+  const basculerFamille = k => setFamVisibles(prev => { const n = new Set(prev); n.has(k) ? n.delete(k) : n.add(k); return n; });
+  const [toutFourn, setToutFourn] = useState(false);   // liste « complétude » dépliée
+  const [toutManq, setToutManq] = useState(false);     // liste « pièces à obtenir » dépliée
   const [rechContact, setRechContact] = useState('');
   const [copie, setCopie] = useState('');
 
@@ -101,14 +107,14 @@ export default function TableauDeBordPieces({ fournisseurs, lots, familles, onOu
     const vus = new Map();
     for (const f of visibles) for (const p of f.pieces) if (garde(p) && !vus.has(p.label)) vus.set(p.label, p.famille);
     const num = l => parseInt((l.match(/\d+/) || ['0'])[0], 10);
-    return familles.filter(fa => detailLots || fa.key !== 'lots').map(fa => {
+    return familles.filter(fa => famVisibles.has(fa.key)).map(fa => {
       const pieces = [...vus.entries()].filter(([, k]) => k === fa.key).map(([l]) => l);
       // Lots dans l'ordre numérique, chaque lot suivi de son acte d'engagement
       if (fa.key === 'lots') pieces.sort((a, b) => num(a) - num(b) || (estLot(a) ? -1 : 1));
       return { ...fa, pieces };
     }).filter(g => g.pieces.length);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visibles, toutes, familles, detailLots]);
+  }, [visibles, toutes, familles, famVisibles]);
 
   const contacts = useMemo(() => fournisseurs.flatMap(f => (f.contacts?.length ? f.contacts : (f.contact?.mail || f.contact?.tel ? [f.contact] : []))
     .map(c => ({ ...c, fournisseur: f.nom }))), [fournisseurs]);
@@ -159,8 +165,8 @@ export default function TableauDeBordPieces({ fournisseurs, lots, familles, onOu
         <div style={carte}>
           <div style={titre}>Complétude par fournisseur</div>
           <div style={sousTitre}>{pourBarres.length} fournisseur(s) — les moins complets d'abord</div>
-          <div style={{ maxHeight: 200, overflowY: 'auto', paddingRight: 4 }}>
-            {[...pourBarres].sort((a, b) => a.taux - b.taux || a.nom.localeCompare(b.nom)).map(f => (
+          <div>
+            {[...pourBarres].sort((a, b) => a.taux - b.taux || a.nom.localeCompare(b.nom)).slice(0, toutFourn ? undefined : 8).map(f => (
               <button key={f.nom} onClick={() => basc(setFFourn, f.nom)} title={`${f.nom} : ${pct(f.taux)} des pièces obligatoires — ${f.aTraiter.length} à obtenir`}
                 style={{ display: 'grid', gridTemplateColumns: 'minmax(70px, 34%) 1fr 42px', gap: 8, alignItems: 'center', width: '100%', padding: '3px 4px', border: 'none', borderRadius: 6, cursor: 'pointer', fontFamily: 'inherit',
                   background: fFourn === f.nom ? 'var(--orange-soft)' : 'transparent', opacity: fFourn && fFourn !== f.nom ? 0.45 : 1 }}>
@@ -170,14 +176,15 @@ export default function TableauDeBordPieces({ fournisseurs, lots, familles, onOu
               </button>
             ))}
             {!pourBarres.length && <div style={{ fontSize: 12.5, color: '#6b7280' }}>Aucun fournisseur pour ces filtres.</div>}
+            {pourBarres.length > 8 && <button onClick={() => setToutFourn(v => !v)} style={{ border: 'none', background: 'none', color: '#6366f1', fontSize: 12, cursor: 'pointer', fontFamily: 'inherit', padding: '4px 4px 0' }}>{toutFourn ? 'Réduire' : `Voir les ${pourBarres.length - 8} autres`}</button>}
           </div>
         </div>
 
         <div style={carte}>
           <div style={titre}>Pièces le plus souvent à obtenir</div>
           <div style={sousTitre}>Nombre de fournisseurs concernés</div>
-          <div style={{ maxHeight: 200, overflowY: 'auto', paddingRight: 4 }}>
-            {manquantes.map(m => (
+          <div>
+            {manquantes.slice(0, toutManq ? undefined : 8).map(m => (
               <button key={m.label} onClick={() => basc(setFPiece, m.label)} title={`${m.label} — à obtenir chez : ${m.noms.join(', ')}`}
                 style={{ display: 'grid', gridTemplateColumns: 'minmax(90px, 44%) 1fr 26px', gap: 8, alignItems: 'center', width: '100%', padding: '3px 4px', border: 'none', borderRadius: 6, cursor: 'pointer', fontFamily: 'inherit',
                   background: fPiece === m.label ? 'var(--orange-soft)' : 'transparent', opacity: fPiece && fPiece !== m.label ? 0.45 : 1 }}>
@@ -187,6 +194,7 @@ export default function TableauDeBordPieces({ fournisseurs, lots, familles, onOu
               </button>
             ))}
             {!manquantes.length && <div style={{ fontSize: 12.5, color: '#047857', fontWeight: 600 }}>Rien à obtenir pour ces filtres.</div>}
+            {manquantes.length > 8 && <button onClick={() => setToutManq(v => !v)} style={{ border: 'none', background: 'none', color: '#6366f1', fontSize: 12, cursor: 'pointer', fontFamily: 'inherit', padding: '4px 4px 0' }}>{toutManq ? 'Réduire' : `Voir les ${manquantes.length - 8} autres`}</button>}
           </div>
         </div>
       </div>
@@ -220,20 +228,32 @@ export default function TableauDeBordPieces({ fournisseurs, lots, familles, onOu
 
         {volet === 'matrice' && (
           <div style={{ padding: 12 }}>
-            <div style={{ overflow: 'auto', maxWidth: '100%', maxHeight: '62vh', border: '1px solid #f3f4f6', borderRadius: 8 }}>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 10 }}>
+              <span style={{ fontSize: 12.5, fontWeight: 600, color: '#374151' }}>Familles affichées :</span>
+              {familles.map(fa => {
+                const on = famVisibles.has(fa.key);
+                return (
+                  <label key={fa.key} style={{ display: 'inline-flex', gap: 6, alignItems: 'center', padding: '4px 10px', borderRadius: 999, fontSize: 12.5, fontWeight: 600, cursor: 'pointer',
+                    border: '1px solid ' + (on ? '#111827' : '#d1d5db'), background: on ? '#111827' : '#fff', color: on ? '#fff' : '#4b5563' }}>
+                    <input type="checkbox" checked={on} onChange={() => basculerFamille(fa.key)} style={{ accentColor: '#f97316' }} />{fa.label}
+                  </label>
+                );
+              })}
+            </div>
+            <div style={{ overflowX: 'auto', maxWidth: '100%', border: '1px solid #e5e7eb', borderRadius: 8 }}>
               <table style={{ borderCollapse: 'separate', borderSpacing: 0, fontSize: 12 }}>
                 <thead>
                   <tr>
-                    <th rowSpan={2} style={{ position: 'sticky', left: 0, top: 0, zIndex: 3, background: '#fff', textAlign: 'left', padding: '6px 10px', minWidth: 150, borderBottom: '1px solid #e5e7eb', color: '#6b7280', fontWeight: 600 }}>Fournisseur</th>
-                    <th rowSpan={2} style={{ position: 'sticky', top: 0, zIndex: 2, background: '#fff', padding: '6px 8px', borderBottom: '1px solid #e5e7eb', color: '#6b7280', fontWeight: 600 }}>Total</th>
-                    {!detailLots && <th rowSpan={2} style={{ position: 'sticky', top: 0, zIndex: 2, background: '#fff', padding: '6px 8px', borderBottom: '1px solid #e5e7eb', color: '#6b7280', fontWeight: 600, textAlign: 'left' }}>Lots</th>}
-                    {colonnes.map(g => <th key={g.key} colSpan={g.pieces.length} style={{ position: 'sticky', top: 0, zIndex: 2, background: '#f9fafb', padding: '5px 6px', fontSize: 11, fontWeight: 700, color: '#374151', borderLeft: '2px solid #fff', whiteSpace: 'nowrap' }}>{g.label}</th>)}
+                    <th rowSpan={2} style={{ position: 'sticky', left: 0, zIndex: 3, background: '#111827', textAlign: 'left', padding: '8px 10px', minWidth: 150, color: '#fff', fontWeight: 700, verticalAlign: 'bottom' }}>Fournisseur</th>
+                    <th rowSpan={2} style={{ background: '#111827', padding: '8px 8px', color: '#fff', fontWeight: 700, verticalAlign: 'bottom' }}>Total</th>
+                    {!detailLots && <th rowSpan={2} style={{ background: '#111827', padding: '8px 8px', color: '#fff', fontWeight: 700, textAlign: 'left', verticalAlign: 'bottom' }}>Lots</th>}
+                    {colonnes.map(g => <th key={g.key} colSpan={g.pieces.length} style={{ background: '#111827', padding: '7px 8px', fontSize: 11.5, fontWeight: 700, color: '#fff', borderLeft: '3px solid #f97316', whiteSpace: 'nowrap', textTransform: 'uppercase', letterSpacing: '.04em', textAlign: 'left' }}>{g.label}</th>)}
                   </tr>
                   <tr>
-                    {colonnes.flatMap(g => g.pieces.map(l => (
+                    {colonnes.flatMap((g, gi) => g.pieces.map((l, li) => (
                       <th key={l} onClick={() => basc(setFPiece, l)} title={l + ' — cliquer pour filtrer sur cette pièce'}
-                        style={{ position: 'sticky', top: 26, zIndex: 2, background: fPiece === l ? 'var(--orange-soft)' : '#fff', height: 128, verticalAlign: 'bottom', padding: '4px 0', borderBottom: '1px solid #e5e7eb', cursor: 'pointer', minWidth: 30 }}>
-                        <span style={{ display: 'inline-block', writingMode: 'vertical-rl', transform: 'rotate(180deg)', fontWeight: 600, fontSize: 11, color: fPiece === l ? 'var(--orange-h)' : '#4b5563', maxHeight: 120, overflow: 'hidden', whiteSpace: 'nowrap' }}>{court(l)}</span>
+                        style={{ background: fPiece === l ? '#f97316' : (gi % 2 ? '#374151' : '#1f2937'), height: 132, verticalAlign: 'bottom', padding: '6px 0', cursor: 'pointer', minWidth: 32, borderLeft: li === 0 ? '3px solid #f97316' : '1px solid #4b5563' }}>
+                        <span style={{ display: 'inline-block', writingMode: 'vertical-rl', transform: 'rotate(180deg)', fontWeight: 600, fontSize: 11.5, color: '#fff', maxHeight: 120, overflow: 'hidden', whiteSpace: 'nowrap' }}>{court(l)}</span>
                       </th>
                     )))}
                   </tr>
@@ -258,13 +278,14 @@ export default function TableauDeBordPieces({ fournisseurs, lots, familles, onOu
                             }) : <span style={{ color: '#9ca3af', fontSize: 11.5 }}>aucun lot détecté</span>}
                           </td>
                         )}
-                        {colonnes.flatMap(g => g.pieces.map(l => {
+                        {colonnes.flatMap((g, gi) => g.pieces.map((l, li) => {
                           const p = idx[l];
-                          if (!p) return <td key={l} style={{ borderBottom: '1px solid #f3f4f6' }} />;
+                          const fond = { background: gi % 2 ? '#f9fafb' : '#fff', borderLeft: li === 0 ? '3px solid #fdba74' : 'none' };
+                          if (!p) return <td key={l} style={{ borderBottom: '1px solid #f3f4f6', ...fond }} />;
                           const e = ETATS[p.etat]; const estompe = (fEtat && p.etat !== fEtat) || (fPiece && fPiece !== l);
                           const actif = cellule && cellule.f.nom === f.nom && cellule.p.label === l;
                           return (
-                            <td key={l} style={{ textAlign: 'center', padding: 2, borderBottom: '1px solid #f3f4f6' }}>
+                            <td key={l} style={{ textAlign: 'center', padding: 2, borderBottom: '1px solid #f3f4f6', ...fond }}>
                               <button onClick={() => setCellule(actif ? null : { f, p })} title={`${f.nom} — ${l} : ${e.label}`}
                                 style={{ width: 22, height: 22, borderRadius: 6, border: actif ? '2px solid #111827' : `1px solid ${e.color}55`, background: e.bg, color: e.text, fontSize: 11, fontWeight: 800, cursor: 'pointer', padding: 0, opacity: estompe ? 0.2 : 1, fontFamily: 'inherit' }}>{e.signe}</button>
                             </td>
@@ -280,7 +301,7 @@ export default function TableauDeBordPieces({ fournisseurs, lots, familles, onOu
             <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'center', marginTop: 10, fontSize: 11.5, color: '#6b7280' }}>
               {ORDRE.map(k => <span key={k} style={{ display: 'inline-flex', gap: 5, alignItems: 'center' }}><span style={{ width: 16, height: 16, borderRadius: 4, background: ETATS[k].bg, border: `1px solid ${ETATS[k].color}55`, color: ETATS[k].text, fontSize: 10, fontWeight: 800, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>{ETATS[k].signe}</span>{ETATS[k].label}</span>)}
               <span>Case vide : pièce non concernée.</span>
-              {lots.length > 4 && <label style={{ marginLeft: 'auto', display: 'inline-flex', gap: 6, alignItems: 'center', cursor: 'pointer' }}><input type="checkbox" checked={detailLots} onChange={e => setDetailLots(e.target.checked)} /> Détailler les lots et actes d'engagement en colonnes</label>}
+              {!colonnes.length && <span style={{ color: '#b45309' }}>Aucune famille cochée : cochez-en une au-dessus du tableau.</span>}
             </div>
             {cellule && (
               <div style={{ marginTop: 12, padding: '10px 14px', borderRadius: 10, background: ETATS[cellule.p.etat].bg, border: `1px solid ${ETATS[cellule.p.etat].color}55`, display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -302,7 +323,7 @@ export default function TableauDeBordPieces({ fournisseurs, lots, familles, onOu
               <input value={rechContact} onChange={e => setRechContact(e.target.value)} placeholder="Rechercher un nom, un fournisseur, une fonction…" style={{ flex: '1 1 240px', minWidth: 0, padding: '7px 10px', fontSize: 13, border: '1px solid #e5e7eb', borderRadius: 8 }} />
               <button className="btn btn-sm" disabled={!contactsVus.some(c => c.mail)} onClick={() => copier([...new Set(contactsVus.map(c => c.mail).filter(Boolean))].join('; '), 'mails')}>{copie === 'mails' ? 'Adresses copiées' : `Copier les ${new Set(contactsVus.map(c => c.mail).filter(Boolean)).size} adresses`}</button>
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: 10, maxHeight: '62vh', overflowY: 'auto' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: 10 }}>
               {contactsVus.map((c, i) => (
                 <div key={i} style={{ border: '1px solid #e5e7eb', borderRadius: 10, padding: '10px 12px', minWidth: 0 }}>
                   <button onClick={() => onOuvrir(c.fournisseur)} style={{ border: 'none', background: 'none', padding: 0, cursor: 'pointer', fontFamily: 'inherit', fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.04em', color: '#6366f1' }}>{c.fournisseur}</button>

@@ -1,13 +1,14 @@
+import { MARCHES_SERVEUR, MAJ_MARCHES_EXISTANTS } from './marchesServeur.js';
 // ═══════════════════════════════════════════════════════════
 // SECTEURS  — source : plan de charge.xls (2026-04-02)
 // ═══════════════════════════════════════════════════════════
 
 export const SECTEURS = {
   investissements: { label: 'Investissements' },
-  pharma:          { label: 'Pharma' },
   logistique:      { label: 'Logistique' },
-  rd:              { label: 'R&D' },
 };
+// PRISM ne suit plus que les investissements biomédicaux et la logistique (décision du 10/12/2026).
+// Les marchés Pharma et R&D restent dans le fichier mais ne sont plus exposés.
 
 export function getMarchesBySecteur(secteurId) {
   return marches.filter(m => m.secteur === secteurId);
@@ -30,7 +31,7 @@ export const STATUT_CONFIG = {
 // MARCHÉS  — source : plan de charge.xls
 // ═══════════════════════════════════════════════════════════
 
-export const marches = [
+const MARCHES_TOUS_SECTEURS = [
 
   // ── Investissements ──────────────────────────────────────
 
@@ -563,6 +564,19 @@ export const marches = [
     tags: ['Cybersécurité', 'DSI', '5 lots', '33 candidats'],
   },
 
+];
+
+// Liste exposée : marchés historiques des secteurs suivis, complétés par le relevé du serveur des achats.
+// Le stade relevé sur le serveur ne remplace celui de PRISM que s'il est plus avancé.
+const RANG_STATUT = { sourcing: 0, ouvert: 1, analyse: 2, attribution: 3, reporting: 4, cloture: 5 };
+export const marches = [
+  ...MARCHES_TOUS_SECTEURS.filter(m => m.secteur in SECTEURS).map(m => {
+    const maj = MAJ_MARCHES_EXISTANTS[m.id];
+    if (!maj) return m;
+    const plusAvance = (RANG_STATUT[maj.statut] ?? 0) > (RANG_STATUT[m.statut] ?? 0);
+    return { ...m, ...(plusAvance ? { statut: maj.statut } : {}), ...(maj.reference && !m.reference ? { reference: maj.reference } : {}) };
+  }),
+  ...MARCHES_SERVEUR,
 ];
 
 // ═══════════════════════════════════════════════════════════

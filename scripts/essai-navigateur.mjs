@@ -110,7 +110,7 @@ try {
   await capture('apres-claude');
 
   // Étape 2 : comparer les offres
-  etape(await cliquer('Comparer les offres', 'button'), 'Passage à l\'étape « Comparer les offres »');
+  etape(await cliquer('Prix et questionnaires', 'button'), 'Passage à l\'étape « Prix et questionnaires »');
   etape(await attendre(`document.body.innerText.includes('Lu automatiquement')`, 180, 'lecture automatique terminée'), 'Prix et questionnaires lus automatiquement');
   await pause(800); await capture('comparer-prix');
   t = await texte();
@@ -128,19 +128,37 @@ try {
   etape(telecharges.length >= 3, `Exports Excel téléchargés : ${telecharges.length} (${telecharges.join(' ; ')})`);
 
   // Notation
-  etape(await cliquer('Commencer la notation', 'button'), 'Clic sur « Commencer la notation »');
+  etape(await cliquer('Passer à la notation', 'button'), 'Clic sur « Passer à la notation »');
   await pause(2500);
   const url = await js(`return location.hash;`);
   t = await texte();
   etape(url.endsWith('/notation') && !/Aucun(e)? (fichier|question|session)/i.test(t.slice(0, 1500)), `La notation s'ouvre avec les questionnaires (${url})`);
   await capture('notation');
 
-  // Étape 3 : diffusion (affichage seulement, aucune copie)
-  await cdp('Page.navigate', { url: `${base}/#/marche/${marche}/analyse` }); await pause(6500);
-  await js(`document.querySelector('body > div > div')?.click?.(); return 1;`).catch(() => {});
-  await attendre(`document.body.innerText.includes('Diffuser aux centres')`, 20, 'retour à la page d\'analyse');
-  etape(await cliquer('Diffuser aux centres', 'button'), 'Passage à l\'étape « Diffuser aux centres » (affichage, sans copie)');
-  await pause(800); await capture('diffuser');
+  // Étape 3 : publication aux centres, sur une fausse bibliothèque créée dans le navigateur (aucune copie lancée)
+  await js(`location.hash = '#/marche/${marche}/analyse'; return 1;`);
+  await attendre(`document.body.innerText.includes('Publier aux centres')`, 20, 'retour à la page d\'analyse');
+  await js(`const racine = await navigator.storage.getDirectory(); try { await racine.removeEntry('Bibliotheque essai', { recursive: true }); } catch {}
+    const lib = await racine.getDirectoryHandle('Bibliotheque essai', { create: true });
+    const poser = async (chemin) => { const segs = chemin.split('/'); let d = lib; for (const x of segs.slice(0, -1)) d = await d.getDirectoryHandle(x, { create: true }); const h = await d.getFileHandle(segs.at(-1), { create: true }); const w = await h.createWritable(); await w.write('x'); await w.close(); };
+    await poser('Lyon - Centre Essai A/Investissements/PPE033_Radiothérapie Accélérateurs/1 - Mandat/Mandat_Lyon.pdf');
+    await poser('Lyon - Centre Essai A/Investissements/PPE033_Radiothérapie Accélérateurs/3 - Contrats signés/contrat.pdf');
+    await poser('Lille - Centre Essai B/Investissements/PPE033 Accelerateurs/Pièces de marché/piece.pdf');
+    await poser('Lille - Centre Essai B/Logistique/Linge/ELIS/contrat.pdf');
+    await (await lib.getDirectoryHandle('Nice - Centre Essai C', { create: true })).getDirectoryHandle('Investissements', { create: true });
+    window.__lib = lib; window.showDirectoryPicker = async (o) => (o && o.id === 'gm-lib-clcc') ? window.__lib : window.__dossier; return 1;`);
+  etape(await cliquer('Publier aux centres', 'button'), 'Passage à l\'étape « Publier aux centres »');
+  await pause(1200);
+  etape((await texte()).includes('À quoi sert cette étape'), 'L\'explication de l\'étape est affichée');
+  etape(await cliquer('Choisir la bibliothèque SharePoint', 'button'), 'Choix de la bibliothèque (fausse bibliothèque d\'essai)');
+  etape(await attendre(`/1 centre\\(s\\) avec mandat, 2 avec un dossier/.test(document.body.innerText)`, 30, 'positionnement du marché lu'), 'Positionnement lu : 1 centre avec mandat, 2 avec un dossier');
+  const coches = await js(`return [...document.querySelectorAll('label')].filter(l => /Centre Essai/.test(l.innerText) && l.querySelector('input:checked')).map(l => l.innerText.split('\\n')[0].trim());`);
+  etape(coches.length === 1 && /Lyon/.test(coches[0]), `Seul le centre ayant un mandat est précoché (${coches.join(', ') || 'aucun'})`);
+  etape(await cliquer('Afficher le tableau', 'button'), 'Ouverture du tableau « quels centres sur quels marchés »');
+  etape(await attendre(`document.body.innerText.includes('Mandat déposé') && document.body.innerText.includes('Linge')`, 30, 'tableau des centres par marché'), 'Le tableau liste les marchés de la bibliothèque');
+  await pause(500); await capture('publier-centres');
+  await js(`const e = [...document.querySelectorAll('div')].find(d => d.innerText && d.innerText.startsWith('Quels centres sont positionnés')); e?.scrollIntoView({ block: 'start' }); return 1;`);
+  await pause(300); await capture('centres-par-marche');
 } catch (e) {
   etape(false, 'Erreur du script : ' + e.message);
   await capture('erreur').catch(() => {});

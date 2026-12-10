@@ -10,7 +10,20 @@ import { getAllFiles, download } from '../../utils/analyseFolder';
 import {
   FAMILLES, RUBRIQUES, groupFiles, listFournisseurs, buildPlan, executePlan,
   isClccFolder, compact, journalToCsv, resumeJournal, MODELES, MODELE_DEFAUT, estProtege,
+  releverPositionnement, etatCentre, clccForFile,
 } from '../../utils/classementClcc';
+import * as XLSX from 'xlsx';
+import { saveFolderHandle, getFolderHandle } from '../../utils/folderStore';
+
+const CLE_LIB = '__bibliotheque_clcc__'; // bibliothèque SharePoint mémorisée d'une session à l'autre
+
+// État d'un centre sur un marché, tel que lu dans la bibliothèque SharePoint
+const ETATS_CENTRE = {
+  mandat:  { signe: '✓', label: 'Mandat déposé',           bg: '#ecfdf5', color: '#047857', bord: '#10b981' },
+  dossier: { signe: '•', label: 'Dossier sans mandat',     bg: '#eff6ff', color: '#1d4ed8', bord: '#60a5fa' },
+  vide:    { signe: '○', label: 'Dossier vide',            bg: '#f3f4f6', color: '#6b7280', bord: '#d1d5db' },
+  absent:  { signe: '–', label: 'Pas de dossier',          bg: '#fff',    color: '#9ca3af', bord: '#e5e7eb' },
+};
 
 const SKIP_DIRS = /(^|\/)(standardis[eé]s|compilation|__pycache__)(\/|$)/i;
 
@@ -24,6 +37,11 @@ const STATUTS = {
 };
 
 const browserAdapter = handles => ({
+  listEntries: async dir => {
+    const out = [];
+    for await (const [name, h] of dir.entries()) out.push({ name, kind: h.kind, handle: h });
+    return out;
+  },
   listDirs: async dir => {
     const out = [];
     for await (const [name, h] of dir.entries()) if (h.kind === 'directory') out.push(name);
@@ -39,17 +57,23 @@ const browserAdapter = handles => ({
   },
 });
 
-function Etape({ n, titre, qui, children }) {
+function Etape({ n, titre, qui, fait = false, resume = '', bloque = false, children }) {
+  // Ligne de checklist : pastille verte une fois l'étape faite, résumé d'une ligne, détail repliable
+  // Repliée seulement si l'étape était déjà faite à l'ouverture de l'écran : elle ne se referme jamais
+  // toute seule pendant qu'on y travaille. Un clic sur l'en-tête la replie ou la rouvre.
+  const [ouvert, setOuvert] = useState(() => !fait);
+  const visible = ouvert;
   return (
-    <div className="card" style={{ marginBottom: 16 }}>
-      <div className="card-body">
-        <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginBottom: 12 }}>
-          <span style={{ width: 24, height: 24, borderRadius: 12, background: 'var(--orange)', color: '#fff', fontSize: 12, fontWeight: 700, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{n}</span>
-          <span style={{ fontSize: 15, fontWeight: 700 }}>{titre}</span>
-          <span style={{ fontSize: 12, color: 'var(--text-3)' }}>{qui}</span>
-        </div>
-        {children}
-      </div>
+    <div className="card" style={{ marginBottom: 10, borderLeft: '4px solid ' + (fait ? '#10b981' : bloque ? 'var(--border-strong)' : 'var(--orange)'), opacity: bloque ? 0.65 : 1 }}>
+      <button onClick={() => setOuvert(!visible)} style={{ display: 'flex', width: '100%', alignItems: 'center', gap: 12, padding: '12px 16px', border: 'none', background: 'none', cursor: 'pointer', fontFamily: 'inherit', textAlign: 'left' }}>
+        <span style={{ width: 28, height: 28, borderRadius: 14, flexShrink: 0, background: fait ? '#10b981' : bloque ? '#e5e7eb' : 'var(--orange)', color: fait || !bloque ? '#fff' : '#6b7280', fontSize: 13, fontWeight: 700, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>{fait ? '✓' : n}</span>
+        <span style={{ flex: 1, minWidth: 0 }}>
+          <span style={{ display: 'block', fontSize: 15, fontWeight: 700, color: 'var(--text)' }}>{titre}</span>
+          <span style={{ display: 'block', fontSize: 12.5, color: fait ? '#047857' : 'var(--text-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{resume || qui}</span>
+        </span>
+        <span style={{ fontSize: 12, color: 'var(--text-3)', flexShrink: 0 }}>{visible ? 'Replier ▲' : 'Ouvrir ▼'}</span>
+      </button>
+      {visible && <div className="card-body" style={{ borderTop: '1px solid var(--border)' }}>{children}</div>}
     </div>
   );
 }
@@ -84,6 +108,12 @@ export default function ClassementClccTab({ dirHandle, marche }) {
   const [journal, setJournal] = useState(null);
   const [simule, setSimule] = useState(false);
   const [running, setRunning] = useState('');
+  const [detail, setDetail] = useState(false);          // détail des fichiers de l'étape « Rangement »
+  // Positionnement des centres, lu dans la bibliothèque : pour ce marché, puis pour tous les marchés à la demande
+  const [position, setPosition] = useState(null);     // { parCentre, libelle } | null
+  const [positionEtat, setPositionEtat] = useState('');
+  const [matrice, setMatrice] = useState(null);
+  const [matriceEtat, setMatriceEtat] = useState('');
 
   useEffect(() => {
     try { localStorage.setItem(storeKey, JSON.stringify({ titulaires, overrides, famille, dossierMarche, modele })); } catch { /* quota */ }
@@ -148,16 +178,79 @@ export default function ClassementClccTab({ dirHandle, marche }) {
   }
 
   // ── Étape 3 : bibliothèque SharePoint synchronisée ──
-  async function choisirLib() {
+  // Centres dont un mandat figure dans le dossier de l'acheteur (nom du fichier citant la ville)
+  const mandatsSource = useMemo(() => new Set(plan.filter(l => l.rubrique === 'mandat').map(l => clccForFile(l.name, clccs)).filter(Boolean)), [plan, clccs]);
+
+  // Pour le marché en cours : qui a déjà un dossier, qui a un mandat. Les centres positionnés sont précochés.
+  useEffect(() => {
+    if (!lib || !clccs.length || !dossierMarche.trim()) { setPosition(null); return; }
+    let annule = false;
+    const t = setTimeout(async () => {
+      setPositionEtat('Lecture de la bibliothèque…');
+      try {
+        const { marches } = await releverPositionnement({ adapter: browserAdapter(handles), libRoot: lib, clccs, marche: dossierMarche.trim(), onProgress: m => !annule && setPositionEtat('Lecture de la bibliothèque… ' + m) });
+        if (annule) return;
+        const fiche = marches.find(m => m.famille.toLowerCase() === famille.toLowerCase()) || marches[0] || null;
+        setPosition(fiche);
+        const positionnes = clccs.filter(c => etatCentre(fiche?.parCentre[c]) === 'mandat' || mandatsSource.has(c));
+        if (positionnes.length) setChoisis(positionnes);
+        setPositionEtat('');
+      } catch (e) { if (!annule) setPositionEtat('Lecture impossible : ' + (e?.message || e)); }
+    }, 500);
+    return () => { annule = true; clearTimeout(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lib, clccs, dossierMarche, famille, mandatsSource]);
+
+  async function releverTout() {
+    if (!lib) return;
+    setMatriceEtat('Lecture de tous les marchés…');
     try {
-      const h = await window.showDirectoryPicker({ mode: 'readwrite', id: 'gm-lib-clcc' });
-      if (estProtege(h.name)) { setError('Le dossier « Centrale d\'achats » est en lecture seule : il ne peut pas servir de destination.'); return; }
-      const names = [];
-      for await (const [name, e] of h.entries()) if (e.kind === 'directory' && isClccFolder(name)) names.push(name);
-      names.sort((a, b) => a.localeCompare(b));
-      setLib(h); setClccs(names); setChoisis([]);
-      setError(names.length ? '' : 'Aucun dossier de centre (« Ville - Nom du centre ») dans ce dossier : sélectionnez la racine de la bibliothèque « Marchés attribués ».');
-    } catch (e) { if (e.name !== 'AbortError') setError(e.message); }
+      const r = await releverPositionnement({ adapter: browserAdapter(handles), libRoot: lib, clccs, onProgress: m => setMatriceEtat('Lecture de tous les marchés… ' + m) });
+      setMatrice(r.marches); setMatriceEtat('');
+    } catch (e) { setMatriceEtat('Lecture impossible : ' + (e?.message || e)); }
+  }
+  function exporterMatrice() {
+    const villes = clccs.map(c => c.split(' - ')[0]);
+    const aoa = [['Famille', 'Marché', 'Centres avec mandat', 'Centres avec dossier', ...villes]];
+    for (const m of matrice) {
+      const etats = clccs.map(c => etatCentre(m.parCentre[c]));
+      aoa.push([m.famille, m.libelle, etats.filter(e => e === 'mandat').length, etats.filter(e => e !== 'absent').length, ...etats.map(e => ({ mandat: 'Mandat', dossier: 'Dossier', vide: 'Vide', absent: '' }[e]))]);
+    }
+    const ws = XLSX.utils.aoa_to_sheet(aoa); ws['!cols'] = [{ wch: 16 }, { wch: 52 }, { wch: 12 }, { wch: 12 }, ...villes.map(() => ({ wch: 11 }))];
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Centres par marché');
+    XLSX.writeFile(wb, 'Centres positionnés par marché.xlsx');
+  }
+
+  // Bibliothèque SharePoint (dossier synchronisé par OneDrive) : mémorisée, puis reconnectée d'un clic
+  const [libMemo, setLibMemo] = useState(null);
+  async function connecterLib(h) {
+    if (estProtege(h.name)) { setError('Le dossier « Centrale d\'achats » est en lecture seule : il ne peut pas servir de destination.'); return; }
+    const names = [];
+    for await (const [name, e] of h.entries()) if (e.kind === 'directory' && isClccFolder(name)) names.push(name);
+    names.sort((a, b) => a.localeCompare(b));
+    setLib(h); setClccs(names); setChoisis([]); setMatrice(null); setPosition(null); setLibMemo(null);
+    setError(names.length ? '' : 'Aucun dossier de centre (« Ville - Nom du centre ») dans ce dossier : sélectionnez la racine de la bibliothèque « Marchés attribués ».');
+    if (names.length) saveFolderHandle(CLE_LIB, h).catch(() => {});
+  }
+  useEffect(() => {
+    let annule = false;
+    getFolderHandle(CLE_LIB).then(async h => {
+      if (!h || annule) return;
+      // Déjà autorisée dans cette session du navigateur : reconnexion directe ; sinon un clic suffit
+      const perm = await h.queryPermission({ mode: 'readwrite' }).catch(() => 'denied');
+      if (annule) return;
+      if (perm === 'granted') connecterLib(h); else setLibMemo(h);
+    }).catch(() => {});
+    return () => { annule = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  async function reconnecterLib() {
+    try { if (await libMemo.requestPermission({ mode: 'readwrite' }) === 'granted') await connecterLib(libMemo); }
+    catch (e) { setError(e.message); }
+  }
+  async function choisirLib() {
+    try { await connecterLib(await window.showDirectoryPicker({ mode: 'readwrite', id: 'gm-lib-clcc' })); }
+    catch (e) { if (e.name !== 'AbortError') setError(e.message); }
   }
 
   async function lancer(dryRun) {
@@ -197,8 +290,20 @@ export default function ClassementClccTab({ dirHandle, marche }) {
   return (
     <div className="fade-in">
       {error && <Note tone="red">{error}</Note>}
+      <div className="card" style={{ marginBottom: 14 }}><div className="card-body" style={{ fontSize: 13, color: 'var(--text-2)' }}>
+        <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--text)', marginBottom: 6 }}>À quoi sert cette étape ?</div>
+        Elle intervient <strong>une fois le marché attribué</strong>. Elle remplace le travail de reclassement fait à la main avant publication :
+        prendre le dossier de l'acheteur, ne garder que les pièces des titulaires, et les copier dans le dossier SharePoint de chaque centre.
+        <ol style={{ margin: '8px 0 0 18px', padding: 0, lineHeight: 1.7 }}>
+          <li><strong>Dossier de l'acheteur</strong> : celui sélectionné en haut de la page. Il n'est jamais modifié.</li>
+          <li><strong>Reclassement</strong> : cochez les fournisseurs retenus (titulaires). Chaque pièce est rangée sous Offre, Notification ou Avenants.</li>
+          <li><strong>Publication</strong> : choisissez la bibliothèque SharePoint et les centres. Une simulation montre ce qui sera copié avant toute copie réelle.</li>
+        </ol>
+        <div style={{ marginTop: 8, color: 'var(--text-3)' }}>Tant que le marché n'est pas attribué, cette étape peut être ignorée.</div>
+      </div></div>
 
-      <Etape n={1} titre="Dossier des offres" qui="Acheteur — dépôt et classement sur le serveur">
+      <Etape n={1} titre="Dossier de l'acheteur" qui="Le dossier sélectionné en haut de la page — il n'est jamais modifié" fait={items.length > 0}
+        resume={items.length ? `${dirHandle.name} — ${items.length} fichier(s), ${fournisseurs.length} fournisseur(s)` : ''}>
         {loading ? <div style={{ fontSize: 13, color: 'var(--text-3)' }}>Lecture du dossier…</div> : (
           <div style={{ fontSize: 13 }}>
             <strong>{dirHandle.name}</strong> — {items.length} fichier(s), {fournisseurs.length} dossier(s) fournisseur.
@@ -207,7 +312,8 @@ export default function ClassementClccTab({ dirHandle, marche }) {
         )}
       </Etape>
 
-      <Etape n={2} titre="Reclassement" qui="Assistante de direction — titulaires et rubrique de chaque pièce">
+      <Etape n={2} titre="Titulaires du marché" qui="Cochez les fournisseurs retenus : seules leurs pièces sont publiées" fait={titulaires.length > 0} bloque={!items.length}
+        resume={titulaires.length ? `${titulaires.length} titulaire(s) : ${fournisseurs.filter(f => titulaires.includes(f.key)).map(f => f.nom).join(', ')}` : ''}>
         <div style={{ fontSize: 12.5, color: 'var(--text-2)', marginBottom: 8 }}>
           Cochez les fournisseurs <strong>titulaires</strong> : seules leurs pièces sont transmises aux centres.
         </div>
@@ -224,6 +330,22 @@ export default function ClassementClccTab({ dirHandle, marche }) {
           })}
         </div>
 
+      </Etape>
+
+      <Etape n={3} titre="Rangement des pièces" qui="Chaque pièce des titulaires est rangée dans une rubrique du SharePoint" bloque={!titulaires.length}
+        fait={aDiffuser.length > 0 && aRelire.length === 0}
+        resume={aDiffuser.length ? `${aDiffuser.length} fichier(s) à publier${aRelire.length ? ` — ${aRelire.length} à relire` : ' — tout est reconnu'}` : ''}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10, marginBottom: 12 }}>
+          {[...RUBRIQUES.filter(r => r.id !== 'ignore').map(r => ({ id: r.id, label: r.label.split(' — ')[0], n: aDiffuser.filter(l => l.rubrique === r.id).length, ton: '#10b981' })),
+            { id: 'a-relire', label: 'À relire', n: aRelire.length, ton: '#f59e0b' }].filter(t => t.n > 0 || t.id === 'a-relire').map(t => (
+            <button key={t.id} onClick={() => { setFiltre(t.id); setVisible(80); setDetail(true); }} style={{ textAlign: 'left', fontFamily: 'inherit', cursor: 'pointer', padding: '10px 12px', borderRadius: 10, background: '#fff', border: '1px solid ' + (filtre === t.id && detail ? 'var(--orange)' : 'var(--border-strong)'), borderLeft: `4px solid ${t.n ? t.ton : '#d1d5db'}` }}>
+              <div style={{ fontSize: 22, fontWeight: 700, color: 'var(--text)' }}>{t.n}</div>
+              <div style={{ fontSize: 12, color: 'var(--text-2)' }}>{t.label}</div>
+            </button>
+          ))}
+        </div>
+        <button className="btn btn-sm" onClick={() => setDetail(d => !d)} style={{ marginBottom: 10 }}>{detail ? 'Masquer le détail des fichiers' : 'Voir et corriger le détail des fichiers'}</button>
+        {detail && (<>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', marginBottom: 10 }}>
           <select value={filtre} onChange={e => { setFiltre(e.target.value); setVisible(80); }} style={{ padding: '6px 8px', borderRadius: 6, border: '1px solid var(--border-strong)', fontSize: 13 }}>
             <option value="a-relire">À relire — non reconnus ({aRelire.length})</option>
@@ -282,9 +404,12 @@ export default function ClassementClccTab({ dirHandle, marche }) {
             )}
           </div>
         )}
+        </>)}
       </Etape>
 
-      <Etape n={3} titre="Diffusion aux centres" qui="Copie vers le SharePoint « Marchés attribués »">
+      <Etape n={4} titre="SharePoint et centres destinataires" qui="Reliez la bibliothèque : les centres qui ont un mandat sont précochés" bloque={!aDiffuser.length}
+        fait={!!lib && choisis.length > 0}
+        resume={lib ? `${lib.name} — ${choisis.length} centre(s) sur ${clccs.length}` : ''}>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12, marginBottom: 12 }}>
           <label style={{ fontSize: 12, color: 'var(--text-2)', gridColumn: '1 / -1' }}>Structure du dossier de marché
             <select value={modele} onChange={e => setModele(e.target.value)} style={{ display: 'block', width: '100%', marginTop: 4, padding: '7px 8px', borderRadius: 6, border: '1px solid var(--border-strong)', fontSize: 13 }}>
@@ -302,22 +427,46 @@ export default function ClassementClccTab({ dirHandle, marche }) {
         </div>
 
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-          <button className="btn btn-outline" onClick={choisirLib}>{lib ? 'Changer de bibliothèque' : 'Choisir la bibliothèque SharePoint synchronisée'}</button>
+          {!lib && libMemo && <button className="btn btn-primary" onClick={reconnecterLib}>Reconnecter « {libMemo.name} »</button>}
+          <button className="btn btn-outline" onClick={choisirLib}>{lib ? 'Changer de bibliothèque' : libMemo ? 'Choisir une autre bibliothèque' : 'Choisir la bibliothèque SharePoint synchronisée'}</button>
           {lib && <span style={{ fontSize: 13 }}><strong>{lib.name}</strong> — {clccs.length} centre(s)</span>}
         </div>
-        {!lib && <Note>Sélectionnez le dossier OneDrive de la bibliothèque (ex. « Marchés Unicancer - Marchés attribués »). Pour un essai, utilisez d'abord « Marchés Unicancer - test ».</Note>}
+        {!lib && <Note>PRISM écrit dans le SharePoint par le même chemin que l'outil « Copie vers les CLCC » : le dossier de la bibliothèque synchronisé par OneDrive sur ce poste (ex. « Marchés Unicancer - Marchés attribués », dans <code>C:\Users\…\UNICANCER</code>). Une fois choisie, la bibliothèque est mémorisée. Pour un essai, utilisez d'abord « Marchés Unicancer - test ».</Note>}
 
         {lib && clccs.length > 0 && (
           <>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', margin: '14px 0 8px' }}>
-              <span style={{ fontSize: 12.5, color: 'var(--text-2)' }}>Centres ayant donné mandat : {choisis.length} / {clccs.length}</span>
+              <span style={{ fontSize: 12.5, color: 'var(--text-2)' }}>Centres destinataires : {choisis.length} / {clccs.length}</span>
               <button className="btn btn-sm" onClick={() => setChoisis(clccs)}>Tous</button>
               <button className="btn btn-sm" onClick={() => setChoisis([])}>Aucun</button>
+              <button className="btn btn-sm" onClick={() => setChoisis(clccs.filter(c => etatCentre(position?.parCentre[c]) === 'mandat' || mandatsSource.has(c)))} disabled={!position && !mandatsSource.size}>Ceux qui ont un mandat</button>
+              {positionEtat && <span style={{ fontSize: 12, color: 'var(--text-3)' }}>{positionEtat}</span>}
+            </div>
+            <div style={{ fontSize: 12.5, color: 'var(--text-2)', background: 'var(--surface-subtle)', borderRadius: 8, padding: '8px 12px', marginBottom: 8 }}>
+              {position
+                ? <>Dans la bibliothèque, ce marché existe sous le nom <strong>« {position.libelle} »</strong> : {clccs.filter(c => etatCentre(position.parCentre[c]) === 'mandat').length} centre(s) avec mandat, {clccs.filter(c => position.parCentre[c]).length} avec un dossier. Les centres avec mandat sont précochés.</>
+                : positionEtat ? 'Recherche du marché dans la bibliothèque…'
+                : <>Ce marché n'existe encore chez aucun centre : c'est une première publication. {mandatsSource.size ? `${mandatsSource.size} centre(s) précoché(s) d'après les mandats trouvés dans le dossier de l'acheteur.` : "Aucun mandat nominatif trouvé dans le dossier de l'acheteur : cochez les centres à la main."}</>}
+              {position && (() => {
+                const rub = {}; clccs.forEach(c => (position.parCentre[c]?.rubriques || []).forEach(r => { rub[r] = (rub[r] || 0) + 1; }));
+                const top = Object.entries(rub).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([r]) => r);
+                const historique = top.some(r => /mandat|cadrage/i.test(r));
+                return top.length ? <div style={{ marginTop: 4 }}>Rangement déjà en place chez les centres : {top.join(' · ')}.
+                  {historique && modele !== 'historique' && <> <button className="btn btn-sm" style={{ marginLeft: 6 }} onClick={() => setModele('historique')}>Reprendre ce rangement</button></>}</div> : null;
+              })()}
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 4, marginBottom: 12 }}>
               {clccs.map(c => (
                 <label key={c} style={{ fontSize: 12.5, display: 'flex', gap: 6, alignItems: 'center', cursor: 'pointer' }}>
-                  <input type="checkbox" checked={choisis.includes(c)} onChange={() => setChoisis(s => s.includes(c) ? s.filter(x => x !== c) : [...s, c])} />{c}
+                  <input type="checkbox" checked={choisis.includes(c)} onChange={() => setChoisis(s => s.includes(c) ? s.filter(x => x !== c) : [...s, c])} />
+                  <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c}</span>
+                  {(() => {
+                    const e = position ? etatCentre(position.parCentre[c]) : (mandatsSource.has(c) ? 'mandat' : null);
+                    if (!e) return null;
+                    const st = ETATS_CENTRE[e]; const n = position?.parCentre[c]?.fichiers;
+                    return <span title={st.label + (n ? ` — ${n} fichier(s) déjà publiés` : '') + (!position && mandatsSource.has(c) ? " (mandat trouvé dans le dossier de l'acheteur)" : '')}
+                      style={{ fontSize: 11, fontWeight: 700, padding: '1px 7px', borderRadius: 999, background: st.bg, color: st.color, border: `1px solid ${st.bord}`, whiteSpace: 'nowrap' }}>{st.signe} {e === 'mandat' ? 'mandat' : e === 'dossier' ? `${n} fichier(s)` : e === 'vide' ? 'vide' : 'aucun dossier'}</span>;
+                  })()}
                 </label>
               ))}
             </div>
@@ -328,15 +477,19 @@ export default function ClassementClccTab({ dirHandle, marche }) {
               <input type="checkbox" checked={ecraser} onChange={e => setEcraser(e.target.checked)} />Remplacer les fichiers déjà présents (SharePoint garde l'historique des versions)
             </label>
 
-            <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 14, flexWrap: 'wrap' }}>
-              <button className="btn btn-primary" onClick={() => lancer(true)} disabled={!pret || !!running}>1. Simuler</button>
-              <button className="btn btn-success" onClick={() => lancer(false)} disabled={!pret || !simule || !!running}>2. Copier vers les centres</button>
-              <span style={{ fontSize: 12.5, color: 'var(--text-3)' }}>
-                {running || (!aDiffuser.length ? 'Aucun fichier à diffuser : cochez les titulaires à l\'étape 2.' : !choisis.length ? 'Cochez au moins un centre.' : !simule ? 'La copie se débloque après une simulation.' : '')}
-              </span>
-            </div>
           </>
         )}
+      </Etape>
+
+      <Etape n={5} titre="Simulation puis copie" qui="La simulation montre ce qui sera copié ; la copie réelle ne se débloque qu'ensuite" bloque={!pret}
+        fait={!!journal && !journal.dryRun} resume={journal ? (journal.dryRun ? 'Simulation faite — copie à lancer' : 'Copie terminée') : ''}>
+            <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 14, flexWrap: 'wrap' }}>
+              <button className="btn btn-primary" onClick={() => lancer(true)} disabled={!pret || !!running}>Simuler (rien n'est copié)</button>
+              <button className="btn btn-success" onClick={() => lancer(false)} disabled={!pret || !simule || !!running}>Copier vers les centres</button>
+              <span style={{ fontSize: 12.5, color: 'var(--text-3)' }}>
+                {running || (!aDiffuser.length ? 'Aucun fichier à publier : cochez les titulaires à l\'étape 2.' : !choisis.length ? 'Cochez au moins un centre.' : !simule ? 'La copie se débloque après une simulation.' : '')}
+              </span>
+            </div>
 
         {journal && (
           <div style={{ marginTop: 14 }}>
@@ -361,6 +514,58 @@ export default function ClassementClccTab({ dirHandle, marche }) {
           Simulation par défaut ; ajoutez <code>--apply</code> pour copier. L'option <code>--claude</code> appelle <code>claude -p</code> pour les fichiers non reconnus.
         </details>
       </Etape>
+
+      {/* Vue d'ensemble : quels centres sur quels marchés, lue dans la bibliothèque */}
+      {lib && clccs.length > 0 && (
+        <div className="card" style={{ marginBottom: 16 }}><div className="card-body">
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+            <div style={{ flex: '1 1 300px', minWidth: 0 }}>
+              <div style={{ fontSize: 15, fontWeight: 700 }}>Quels centres sont positionnés sur quels marchés ?</div>
+              <div style={{ fontSize: 12.5, color: 'var(--text-3)' }}>Lu dans « {lib.name} » : un centre est positionné sur un marché quand son mandat y est déposé. Lecture seule.</div>
+            </div>
+            {matriceEtat && <span style={{ fontSize: 12, color: 'var(--text-3)' }}>{matriceEtat}</span>}
+            <button className="btn btn-outline" onClick={releverTout} disabled={matriceEtat.endsWith('…') || /^Lecture de tous/.test(matriceEtat)}>{matrice ? 'Relire la bibliothèque' : 'Afficher le tableau'}</button>
+            {matrice && <button className="btn" onClick={exporterMatrice}>Exporter (Excel)</button>}
+          </div>
+          {matrice && (
+            <>
+              <div style={{ overflow: 'auto', maxHeight: '60vh', maxWidth: '100%', marginTop: 12, border: '1px solid var(--border)', borderRadius: 8 }}>
+                <table style={{ borderCollapse: 'separate', borderSpacing: 0, fontSize: 12 }}>
+                  <thead><tr>
+                    <th style={{ position: 'sticky', left: 0, top: 0, zIndex: 3, background: '#fff', textAlign: 'left', padding: '6px 10px', minWidth: 230, borderBottom: '1px solid var(--border)' }}>Marché</th>
+                    <th style={{ position: 'sticky', top: 0, zIndex: 2, background: '#fff', padding: '6px 6px', borderBottom: '1px solid var(--border)' }} title="Centres avec mandat / centres avec un dossier">Mandats</th>
+                    {clccs.map(c => <th key={c} title={c} style={{ position: 'sticky', top: 0, zIndex: 2, background: '#fff', height: 92, verticalAlign: 'bottom', padding: '4px 0', minWidth: 26, borderBottom: '1px solid var(--border)' }}>
+                      <span style={{ display: 'inline-block', writingMode: 'vertical-rl', transform: 'rotate(180deg)', fontSize: 11, fontWeight: 600, whiteSpace: 'nowrap' }}>{c.split(' - ')[0]}</span></th>)}
+                  </tr></thead>
+                  <tbody>
+                    {matrice.map((m, i) => {
+                      const nouvelleFamille = i === 0 || matrice[i - 1].famille !== m.famille;
+                      const etats = clccs.map(c => etatCentre(m.parCentre[c]));
+                      const actif = position && position.cle === m.cle && position.famille === m.famille;
+                      return (
+                        <React.Fragment key={m.famille + m.cle}>
+                          {nouvelleFamille && <tr><td colSpan={clccs.length + 2} style={{ position: 'sticky', left: 0, background: 'var(--surface-subtle)', fontWeight: 700, fontSize: 11.5, padding: '5px 10px', textTransform: 'uppercase', letterSpacing: '.04em' }}>{m.famille}</td></tr>}
+                          <tr>
+                            <td style={{ position: 'sticky', left: 0, zIndex: 1, background: actif ? 'var(--orange-soft)' : '#fff', padding: '4px 10px', borderBottom: '1px solid #f3f4f6', maxWidth: 320, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: actif ? 700 : 500 }} title={Object.keys(m.noms).join(' / ')}>{m.libelle}</td>
+                            <td style={{ textAlign: 'center', borderBottom: '1px solid #f3f4f6', fontWeight: 700, whiteSpace: 'nowrap', padding: '0 6px' }}>{etats.filter(e => e === 'mandat').length}<span style={{ color: 'var(--text-3)', fontWeight: 500 }}> / {etats.filter(e => e !== 'absent').length}</span></td>
+                            {clccs.map((c, j) => { const st = ETATS_CENTRE[etats[j]]; const n = m.parCentre[c]?.fichiers;
+                              return <td key={c} style={{ textAlign: 'center', padding: 2, borderBottom: '1px solid #f3f4f6' }}>
+                                <span title={`${c} — ${m.libelle} : ${st.label}${n ? ` (${n} fichier(s))` : ''}`} style={{ display: 'inline-flex', width: 20, height: 20, borderRadius: 5, alignItems: 'center', justifyContent: 'center', background: st.bg, color: st.color, border: `1px solid ${st.bord}`, fontSize: 11, fontWeight: 800 }}>{st.signe}</span></td>; })}
+                          </tr>
+                        </React.Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', fontSize: 11.5, color: 'var(--text-3)', marginTop: 8 }}>
+                {Object.entries(ETATS_CENTRE).map(([k, st]) => <span key={k} style={{ display: 'inline-flex', gap: 5, alignItems: 'center' }}><span style={{ display: 'inline-flex', width: 16, height: 16, borderRadius: 4, alignItems: 'center', justifyContent: 'center', background: st.bg, color: st.color, border: `1px solid ${st.bord}`, fontSize: 10, fontWeight: 800 }}>{st.signe}</span>{st.label}</span>)}
+                <span>Un même marché nommé différemment d'un centre à l'autre est regroupé par son code (PPE037, AL091…).</span>
+              </div>
+            </>
+          )}
+        </div></div>
+      )}
     </div>
   );
 }

@@ -98,7 +98,7 @@ export function buildNotationSession(results, docType) {
   };
 }
 
-export default function StandardisationQuestionnaireTab({ dirHandle, marcheId, subdir, docType, label }) {
+export default function StandardisationQuestionnaireTab({ dirHandle, marcheId, subdir, docType, label, lectureEnCours = false }) {
   const navigate = useNavigate();
   const { setSession } = useNotation();
   const [results, setResults] = useState(() => __qResultsCache.get(__qKey(marcheId, docType)) || []);
@@ -123,10 +123,13 @@ export default function StandardisationQuestionnaireTab({ dirHandle, marcheId, s
     <div className="fade-in">
       <div className="card" style={{ marginBottom: 16 }}>
         <div className="card-body" style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-          <button className="btn btn-sm" onClick={run} disabled={running || !dirHandle}>
+          <button className="btn btn-sm" onClick={run} disabled={running || !dirHandle || lectureEnCours}
+            title={lectureEnCours ? 'La lecture automatique est déjà en cours (bandeau orange en haut de page)' : ''}>
             {running ? 'Lecture en cours…' : (results.length ? 'Relire les questionnaires' : 'Lire les questionnaires')}
           </button>
-          {progress && <span style={{ color: '#6b7280', fontSize: 13 }}>{progress}</span>}
+          {(running || progress) && <span role="status" style={{ color: '#7c2d12', background: '#fff7ed', border: '1px solid #fdba74', borderRadius: 8, padding: '4px 10px', fontSize: 13.5, fontWeight: 600 }}>Lecture en cours… {progress}</span>}
+          {lectureEnCours && !running && <span style={{ color: '#7c2d12', fontSize: 13.5, fontWeight: 600 }}>Lecture automatique en cours : les questionnaires s'afficheront ici dès qu'elle sera terminée.</span>}
+          {!running && !lectureEnCours && dirHandle && results.length === 0 && <span style={{ color: '#374151', fontSize: 13.5 }}>Aucun questionnaire lu pour ce dossier.</span>}
           {!dirHandle && <span style={{ color: '#9ca3af', fontSize: 13 }}>Sélectionne un dossier d'abord</span>}
           {docType === 'QT' && results.length > 0 && (
             <button

@@ -117,7 +117,7 @@ function buildNotationSessionFromQt(qtResults) {
   return { fileName: 'QT compilé (pipeline)', sheetName: 'QT', vendors, questions };
 }
 
-export default function StandardisationBpuTab({ dirHandle, marcheId }) {
+export default function StandardisationBpuTab({ dirHandle, marcheId, lectureEnCours = false }) {
   const { setSession } = useNotation();
   const __c0 = __bpuCache.get(marcheId) || {};
   const [results, setResults] = useState(__c0.results || []);
@@ -206,13 +206,14 @@ export default function StandardisationBpuTab({ dirHandle, marcheId }) {
 
   return (
     <div className="fade-in">
-      <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12, fontSize: 13, color: 'var(--text-3)' }}>
+      <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12, fontSize: 13.5, color: '#374151' }}>
         {running
-          ? <span>Lecture des bordereaux… {progress}</span>
+          ? <span role="status" style={{ color: '#7c2d12', background: '#fff7ed', border: '1px solid #fdba74', borderRadius: 8, padding: '4px 10px', fontWeight: 600 }}>Lecture des bordereaux… {progress}</span>
+          : lectureEnCours ? <span style={{ color: '#7c2d12', fontWeight: 600 }}>Lecture automatique en cours : les prix s'afficheront ici dès qu'elle sera terminée.</span>
           : results.length > 0
             ? <span>{results.length} fournisseur(s) lus automatiquement. « Inspecter » permet de corriger la correspondance des colonnes d'un bordereau.</span>
             : <span>{dirHandle ? 'Aucun bordereau de prix lu pour ce dossier.' : 'Sélectionnez le dossier des offres : les prix sont lus automatiquement.'}</span>}
-        <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={run} disabled={running || !dirHandle}>Relire les bordereaux</button>
+        <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={run} disabled={running || !dirHandle || lectureEnCours}>Relire les bordereaux</button>
       </div>
       {error && <div style={{ color: '#dc2626', fontSize: 13, marginBottom: 12 }}>{error}</div>}
 
