@@ -11,6 +11,8 @@
 import React, { useState, useEffect } from 'react';
 
 const __bpuCache = new Map();
+/** Dépose dans l'onglet les résultats de la lecture automatique (voir pipelineOffres.js). */
+export function primeBpuCache(marcheId, results, qtResults = []) { __bpuCache.set(marcheId, { results, qtResults }); }
 import { useNotation } from '../../context/NotationContext';
 import { processQuestionnaireFolder } from '../../utils/analysePipeline/index.js';
 import {
@@ -204,25 +206,15 @@ export default function StandardisationBpuTab({ dirHandle, marcheId }) {
 
   return (
     <div className="fade-in">
-      <div className="card" style={{ marginBottom: 16 }}>
-        <div className="card-body" style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-          <button className="btn btn-primary" onClick={run} disabled={running || !dirHandle}>
-            {running ? 'Pipeline en cours…' : 'Lancer le pipeline BPU'}
-          </button>
-          <button className="btn btn-success" onClick={runFullChain} disabled={running || !dirHandle}
-            title="BPU → QT → import automatique dans l'onglet Notation">
-            {running ? '…' : '⚡ Pipeline complet → Notation'}
-          </button>
-          {progress && <span style={{ color: '#6b7280', fontSize: 13 }}>{progress}</span>}
-          {chainStatus && <span style={{ color: '#1A4FA8', fontSize: 13, fontWeight: 600 }}>{chainStatus}</span>}
-          {!dirHandle && <span style={{ color: '#9ca3af', fontSize: 13 }}>Sélectionne un dossier d'abord</span>}
-        </div>
-        {error && (
-          <div className="card-body" style={{ color: '#ef4444', borderTop: '1px solid #fee2e2' }}>
-            ⚠ {error}
-          </div>
-        )}
+      <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12, fontSize: 13, color: 'var(--text-3)' }}>
+        {running
+          ? <span>Lecture des bordereaux… {progress}</span>
+          : results.length > 0
+            ? <span>{results.length} fournisseur(s) lus automatiquement. « Inspecter » permet de corriger la correspondance des colonnes d'un bordereau.</span>
+            : <span>{dirHandle ? 'Aucun bordereau de prix lu pour ce dossier.' : 'Sélectionnez le dossier des offres : les prix sont lus automatiquement.'}</span>}
+        <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={run} disabled={running || !dirHandle}>Relire les bordereaux</button>
       </div>
+      {error && <div style={{ color: '#dc2626', fontSize: 13, marginBottom: 12 }}>{error}</div>}
 
       {results.length > 0 && (
         <PositioningMatrix results={results} />

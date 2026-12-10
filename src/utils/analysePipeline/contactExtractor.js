@@ -11,6 +11,7 @@ const PHONE_RE = /(?:\+33|0)\s*[1-9](?:[\s.-]*\d{2}){4}/;
 
 const NOM_LABELS = ['nom', 'last name', 'lastname', 'family name'];
 const PRENOM_LABELS = ['prenom', 'first name', 'firstname', 'given name'];
+const FONCTION_LABELS = ['fonction', 'function', 'poste', 'qualite', 'role', 'titre', 'job title'];
 const TEL_LABELS = ['tel', 'telephone', 'phone', 'mobile', 'portable', 'gsm'];
 const MAIL_LABELS = ['mail', 'email', 'e-mail', 'courriel'];
 
@@ -36,8 +37,10 @@ export function extractContactsFromWorkbook(wb) {
       const row = matrix[r];
       const found = {};
       for (let c = 0; c < row.length; c++) {
-        if (matchLabel(row[c], NOM_LABELS)) found.nom = c;
-        else if (matchLabel(row[c], PRENOM_LABELS)) found.prenom = c;
+        // « prénom » contient « nom » : le prénom doit être testé en premier
+        if (matchLabel(row[c], PRENOM_LABELS)) found.prenom = c;
+        else if (matchLabel(row[c], NOM_LABELS)) { if (found.nom == null) found.nom = c; }
+        else if (matchLabel(row[c], FONCTION_LABELS)) found.fonction = c;
         else if (matchLabel(row[c], TEL_LABELS)) found.tel = c;
         else if (matchLabel(row[c], MAIL_LABELS)) found.mail = c;
       }
@@ -55,6 +58,7 @@ export function extractContactsFromWorkbook(wb) {
         const c = {
           nom: cols.nom != null ? String(row[cols.nom] || '').trim() : '',
           prenom: cols.prenom != null ? String(row[cols.prenom] || '').trim() : '',
+          fonction: cols.fonction != null ? String(row[cols.fonction] || '').trim() : '',
           tel: cols.tel != null ? String(row[cols.tel] || '').trim() : '',
           mail: cols.mail != null ? String(row[cols.mail] || '').trim() : '',
         };
@@ -64,14 +68,15 @@ export function extractContactsFromWorkbook(wb) {
     }
 
     // Stratégie 2 : paires clé-valeur
-    const kv = { nom: '', prenom: '', tel: '', mail: '' };
+    const kv = { nom: '', prenom: '', fonction: '', tel: '', mail: '' };
     for (const row of matrix) {
       for (let c = 0; c < row.length - 1; c++) {
         const label = row[c];
         const value = row[c + 1];
         if (isEmpty(label) || isEmpty(value)) continue;
-        if (matchLabel(label, NOM_LABELS) && !kv.nom) kv.nom = String(value).trim();
-        else if (matchLabel(label, PRENOM_LABELS) && !kv.prenom) kv.prenom = String(value).trim();
+        if (matchLabel(label, PRENOM_LABELS)) { if (!kv.prenom) kv.prenom = String(value).trim(); }
+        else if (matchLabel(label, NOM_LABELS)) { if (!kv.nom) kv.nom = String(value).trim(); }
+        else if (matchLabel(label, FONCTION_LABELS)) { if (!kv.fonction) kv.fonction = String(value).trim(); }
         else if (matchLabel(label, TEL_LABELS) && !kv.tel) kv.tel = String(value).trim();
         else if (matchLabel(label, MAIL_LABELS) && !kv.mail) kv.mail = String(value).trim();
       }

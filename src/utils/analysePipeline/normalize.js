@@ -132,13 +132,16 @@ function looksLikeHeaderRow(row) {
   if (uniq.size < 2) return 0;
   // Bonus diversité : ratio uniques/total
   const diversityBonus = uniq.size / strings.length;
-  // Score = nb de cellules string + bonus si mots-clés header trouvés
+  // Un intitulé de colonne est court. Une ligne de consignes (« Le candidat peut ajouter des
+  // lignes si besoin… », répétée sur les cellules fusionnées) n'est pas un en-tête : les phrases
+  // longues ne comptent pas, et une même valeur répétée ne compte qu'une fois.
+  const courts = [...uniq].filter(v => v.length <= 120);
   let kwBonus = 0;
-  for (const c of strings) {
-    const norm = normStr(c);
+  for (const norm of courts) {
     if (HEADER_KEYWORDS.some(k => norm.includes(k))) kwBonus += 0.5;
   }
-  return strings.length + kwBonus + diversityBonus;
+  const repetes = strings.length - uniq.size;
+  return courts.length + Math.min(repetes, 3) * 0.25 + kwBonus + diversityBonus;
 }
 
 export function detectHeaderRow(matrix, lookAhead = 15) {

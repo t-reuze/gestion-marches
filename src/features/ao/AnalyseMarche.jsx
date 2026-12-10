@@ -10,7 +10,7 @@ function getSession(id) {
 function patchSession(id, fields) {
   __sessionCache.set(id, { ...getSession(id), ...fields });
 }
-import { useParams } from "react-router-dom";
+import { useParams, useNavigate } from "react-router-dom";
 import * as XLSX from "xlsx";
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell,
@@ -26,11 +26,14 @@ import {
   bundleResponsesByDocType,
 } from "../../utils/analyseFolder";
 import { useMarcheMeta } from "../../context/MarcheMetaContext";
-import StandardisationBpuTab from "./StandardisationBpuTab";
-import StandardisationQuestionnaireTab from "./StandardisationQuestionnaireTab";
+import StandardisationBpuTab, { primeBpuCache } from "./StandardisationBpuTab";
+import StandardisationQuestionnaireTab, { primeQuestionnaireCache, buildNotationSession } from "./StandardisationQuestionnaireTab";
+import { lancerPipelineOffres, lirePipeline, resumePipeline, exporterPrix, exporterQuestionnaire, exporterPieces, comparatifDepuisPrix } from "./pipelineOffres";
+import { useNotation } from "../../context/NotationContext";
 import QualityControlTab from "./QualityControlTab";
 import DocTemplatesTab from "./DocTemplatesTab";
 import ClassementClccTab from "./ClassementClccTab";
+import SyntheseOffresTab from "./SyntheseOffresTab";
 import { useNewMarches } from "../../context/NewMarchesContext";
 // PALETTE & HELPERS
 
@@ -1119,7 +1122,7 @@ function StatusBadge({ value, tooltip, isLot }) {
   return (
     <div title={tooltip} style={{
       display: 'inline-flex', alignItems: 'center', gap: 6,
-      padding: '4px 10px', borderRadius: 999,
+      padding: '3px 7px', borderRadius: 999,
       background: bg, color, fontSize: 11, fontWeight: 600,
       whiteSpace: 'nowrap', border: `1px solid ${dot}33`,
     }}>
@@ -1135,6 +1138,7 @@ function AnnuaireTab({ annuaire, edits, setCell, config }) {
   const [refCQ, setRefCQ] = useState(null);   // { fileName, comparison }
   const [cqLoading, setCqLoading] = useState(false);
   const [visibleRows, setVisibleRows] = useState(25);
+  const [showCoord, setShowCoord] = useState(false); // coordonnées détaillées (5 colonnes éditables)
 
   // Groupes de colonnes pour affichage compact
   const COL_GROUPS = [
@@ -1188,10 +1192,10 @@ function AnnuaireTab({ annuaire, edits, setCell, config }) {
       </div>
 
       {/* Toolbar */}
-      <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 12 }}>
+      <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 12, flexWrap: 'wrap' }}>
         <input
           type="text"
-          placeholder="🔍 Rechercher un fournisseur…"
+          placeholder="Rechercher un fournisseur…"
           value={filter}
           onChange={e => setFilter(e.target.value)}
           style={{
@@ -1226,9 +1230,11 @@ function AnnuaireTab({ annuaire, edits, setCell, config }) {
             );
           })}
         </div>
+        <button className="btn btn-outline btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setShowCoord(v => !v)}>
+          {showCoord ? 'Masquer les coordonnées' : 'Modifier les coordonnées'}
+        </button>
         <button
           className="btn btn-outline btn-sm"
-          style={{ marginLeft: 'auto' }}
           onClick={() => {
             const contactCols = ['PRENOM', 'NOM', 'FONCTION', 'TEL', 'MAIL'];
             const headers = ['Nom fournisseur', ...docLabels, ...contactCols];
@@ -1521,15 +1527,17 @@ function AnnuaireTab({ annuaire, edits, setCell, config }) {
                 {visibleDocLabels.map(l => (
                   <th key={l} style={thStyle({ center: true })}>
                     {l === 'Lots positionnés' ? 'Lots'
-                       : l.replace(/^Lot\s*/, 'L').replace('Questionnaire RSE', 'RSE')
+                       : l.replace(/^AE Lot /, 'Acte eng. lot ').replace('Questionnaire RSE', 'RSE')
                           .replace('Optim. Tarifaire', 'Optim').replace('BPU Chiffrage', 'Chiffrage')}
                   </th>
                 ))}
-                <th style={thStyle({ center: true, contact: true })}>Prénom</th>
-                <th style={thStyle({ center: true, contact: true })}>Nom</th>
-                <th style={thStyle({ center: true, contact: true })}>Fonction</th>
-                <th style={thStyle({ center: true, contact: true })}>Téléphone</th>
-                <th style={thStyle({ center: true, contact: true })}>Email</th>
+                {showCoord ? <>
+                  <th style={thStyle({ center: true, contact: true })}>Prénom</th>
+                  <th style={thStyle({ center: true, contact: true })}>Nom</th>
+                  <th style={thStyle({ center: true, contact: true })}>Fonction</th>
+                  <th style={thStyle({ center: true, contact: true })}>Téléphone</th>
+                  <th style={thStyle({ center: true, contact: true })}>Email</th>
+                </> : <th style={thStyle({ left: true, contact: true })}>Contact</th>}
               </tr>
             </thead>
             <tbody>
@@ -1541,9 +1549,9 @@ function AnnuaireTab({ annuaire, edits, setCell, config }) {
                   onMouseEnter={e => e.currentTarget.style.background = '#fafbfc'}
                   onMouseLeave={e => e.currentTarget.style.background = ''}>
                   <td style={{
-                    padding: '12px 16px', fontWeight: 600, fontSize: 13,
-                    color: '#111827', position: 'sticky', left: 0,
-                    background: 'inherit', borderRight: '1px solid #f3f4f6',
+                    padding: '10px 12px', fontWeight: 600, fontSize: 13,
+                    color: '#111827', position: 'sticky', left: 0, zIndex: 1,
+                    background: '#fff', borderRight: '1px solid #f3f4f6', maxWidth: 170,
                   }}>
                     {row['Nom fournisseur']}
                   </td>
@@ -1578,7 +1586,15 @@ function AnnuaireTab({ annuaire, edits, setCell, config }) {
                       </td>
                     );
                   })}
-                  {(() => {
+                  {!showCoord && (
+                    <td style={{ padding: '6px 10px', fontSize: 12, maxWidth: 200 }}>
+                      {row.MAIL || row.TEL || row.NOM ? <>
+                        <div style={{ fontWeight: 600, color: '#111827', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{[row.PRENOM, row.NOM].filter(Boolean).join(' ') || '—'}</div>
+                        {row.MAIL && <a href={'mailto:' + row.MAIL} title={row.MAIL} style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.MAIL}</a>}
+                      </> : <span style={{ color: '#9ca3af' }}>{row._contactPdfOnly ? 'Fiche en PDF — à saisir' : '—'}</span>}
+                    </td>
+                  )}
+                  {showCoord && (() => {
                     const list = (row._contacts && row._contacts.length)
                       ? row._contacts
                       : [{ prenom: row.PRENOM, nom: row.NOM, fonction: row.FONCTION, tel: row.TEL, mail: row.MAIL }];
@@ -1645,10 +1661,10 @@ function AnnuaireTab({ annuaire, edits, setCell, config }) {
 
       {/* Légende */}
       <div style={{ display: 'flex', gap: 16, marginTop: 12, fontSize: 11, color: '#6b7280', flexWrap: 'wrap' }}>
-        <LegendDot color="#10b981" label="Rempli" />
-        <LegendDot color="#f59e0b" label="Partiel" />
-        <LegendDot color="#ef4444" label="Vide / template" />
-        <LegendDot color="#d1d5db" label="Non fourni" />
+        <LegendDot color="#10b981" label="Fourni (lot : prix renseignés)" />
+        <LegendDot color="#f59e0b" label="Partiel (lot : prix incomplets)" />
+        <LegendDot color="#ef4444" label="Non rempli (lot : positionné mais prix non renseignés)" />
+        <LegendDot color="#d1d5db" label="Non fourni / non positionné" />
       </div>
     </div>
   );
@@ -1656,8 +1672,11 @@ function AnnuaireTab({ annuaire, edits, setCell, config }) {
 
 function thStyle({ left, center, contact, sticky }) {
   return {
-    padding: '12px 14px',
-    fontSize: 11,
+    padding: '10px 6px',
+    fontSize: 10.5,
+    lineHeight: 1.25,
+    maxWidth: 92,
+    whiteSpace: 'normal',
     fontWeight: 600,
     color: contact ? '#9d174d' : '#6b7280',
     textAlign: left ? 'left' : center ? 'center' : 'left',
@@ -1881,6 +1900,7 @@ export default function AnalyseMarche() {
   const [compilingRse, setCompilingRse] = useState(false);
   const [compilingBpu, setCompilingBpu] = useState(false);
   const [compilingChiffrage, setCompilingChiffrage] = useState(false);
+  const [chiffrageMsg, setChiffrageMsg] = useState('');
 
   // ── Analyse xlsx (conservé pour compatibilité) ──
   const [analysisData, setAnalysisData] = useState(() => {
@@ -1889,7 +1909,66 @@ export default function AnalyseMarche() {
   });
   const [localNotes, setLocalNotes] = useState({});
 
-  const [activeTab, setActiveTab] = useState("__annuaire__");
+  const [activeTab, setActiveTab] = useState("__synthese__");
+
+  // ── Lecture automatique des offres (prix, questionnaires) et notation ──
+  const navigate = useNavigate();
+  const { getSession: sessionNotation, setSession: poserSessionNotation } = useNotation();
+  const [pipe, setPipe] = useState(() => { const r = lirePipeline(id); return r ? { etat: 'fini', message: '', res: r, version: 1 } : { etat: 'attente', message: '', res: null, version: 0 }; });
+  const pipeEnCours = useRef(false);
+
+  function notesDejaSaisies() {
+    try {
+      const sv = JSON.parse(localStorage.getItem('gm-notation-' + id) || 'null');
+      return !!sv && Object.values(sv.notes || {}).some(n => n && Object.values(n).some(v => v != null && v !== ''));
+    } catch { return false; }
+  }
+  function preparerNotation(res, force = false) {
+    if (!res?.qt?.length) return false;
+    if (!force && (sessionNotation(id) || notesDejaSaisies())) return false;
+    const session = buildNotationSession(res.qt, 'QT');
+    if (!session) return false;
+    poserSessionNotation(id, session);
+    try {
+      const notes = {};
+      session.questions.forEach(q => { notes[q.xlsxRowIdx] = q.notes; });
+      localStorage.setItem('gm-notation-' + id, JSON.stringify({ fileName: session.fileName, notes, skipped: {} }));
+    } catch (_) {}
+    return true;
+  }
+  async function demarrerPipeline(handle) {
+    if (!handle || pipeEnCours.current) return;
+    pipeEnCours.current = true;
+    setPipe(p => ({ ...p, etat: 'encours', message: 'Lecture des prix…' }));
+    try {
+      const res = await lancerPipelineOffres({ dirHandle: handle, marcheId: id, onEtape: m => setPipe(p => ({ ...p, message: m })) });
+      primeBpuCache(id, res.bpu, res.qt);
+      primeQuestionnaireCache(id, 'QT', res.qt);
+      primeQuestionnaireCache(id, 'RSE', res.rse);
+      preparerNotation(res);
+      // Chiffrage : annexes déjà standardisées si elles existent, sinon lecture directe du dossier brut
+      try {
+        let chif = {};
+        try { chif = await compileChiffrage(handle, config); } catch { /* pas de dossier « Standardisés / Chiffrage » */ }
+        if (!Object.keys(chif || {}).length) chif = comparatifDepuisPrix(res.chiffrage || []);
+        setChiffrageData(chif);
+        setChiffrageMsg(Object.keys(chif).length ? '' : "Aucune annexe de chiffrage n'a été trouvée dans ce dossier.");
+      } catch { /* le chiffrage est facultatif */ }
+      setPipe(p => ({ etat: 'fini', message: '', res, version: p.version + 1 }));
+    } catch (e) {
+      setPipe(p => ({ ...p, etat: 'erreur', message: String(e?.message || e) }));
+    }
+    pipeEnCours.current = false;
+  }
+  function commencerNotation() {
+    const res = pipe.res;
+    if (!res?.qt?.length) return;
+    if (!sessionNotation(id)) {
+      if (notesDejaSaisies() && !window.confirm('Des notes ont déjà été saisies pour ce marché. Recharger les questionnaires efface ces notes. Continuer ?')) return;
+      if (!preparerNotation(res, true)) { window.alert('Aucune réponse exploitable dans les questionnaires techniques.'); return; }
+    }
+    navigate('/marche/' + id + '/notation');
+  }
 
   // ── Handlers ──
   async function handleFolderAction(action) {
@@ -1930,6 +2009,8 @@ export default function AnalyseMarche() {
       setDirWarning('Échec de l\'analyse : ' + (e?.message || e) + '. Resélectionnez le dossier puis relancez.');
     }
     setScanning(false); setScanProgress('');
+    // Prix et questionnaires sont lus dans la foulée, sans clic
+    demarrerPipeline(root);
   }
 
   async function handleBundle() {
@@ -1976,6 +2057,8 @@ export default function AnalyseMarche() {
       setDirWarning('Échec de l\'analyse : ' + (e?.message || e) + '. Resélectionnez le dossier puis relancez.');
     }
     setScanning(false); setScanProgress('');
+    // Prix et questionnaires sont lus dans la foulée, sans clic
+    demarrerPipeline(handle);
   }
 
   async function handleCompileQT(selectedLots) {
@@ -2005,8 +2088,17 @@ export default function AnalyseMarche() {
   async function handleCompileChiffrage() {
     if (!dirHandle) return;
     setCompilingChiffrage(true);
-    try { setChiffrageData(await compileChiffrage(dirHandle, config)); }
-    catch (e) { console.error(e); setDirWarning(e.message); }
+    setChiffrageMsg('');
+    try {
+      const data = await compileChiffrage(dirHandle, config);
+      setChiffrageData(data);
+      if (!Object.keys(data || {}).length) setChiffrageMsg("Aucune annexe de chiffrage exploitable n'a été trouvée dans ce dossier.");
+    } catch (e) {
+      console.error(e);
+      setChiffrageMsg(/introuvable/i.test(e.message)
+        ? "Cette compilation attend les annexes de chiffrage déjà standardisées, dans un sous-dossier « Standardisés / Chiffrage » (format Profil / Niveau / Durée des marchés de prestations). Ce dossier n'en contient pas : le chiffrage ne peut pas être compilé ici."
+        : 'Compilation impossible : ' + e.message);
+    }
     setCompilingChiffrage(false);
   }
 
@@ -2037,23 +2129,28 @@ export default function AnalyseMarche() {
 
   const layoutTitle = marche ? marche.reference + " \u2014 " + marche.nom : "Analyse des offres";
 
-  // ── Onglets ──
-  const tabs = [
-    { id:"__annuaire__", label:"Annuaire" },
-    { id:"__bpu_std__", label:"BPU" },
-    { id:"__qt_std__", label:"QT" },
-    { id:"__rse_std__", label:"RSE" },
-    { id:"__chiffrage__", label:"Chiffrage" },
-    { id:"__qc__", label:"Contrôle qualité" },
-    { id:"__classement__", label:"Classement CLCC" },
+  // ── Navigation : trois étapes, avec des sous-vues pour la comparaison ──
+  const ETAPES = [
+    { id: 'pieces',   n: 1, label: 'Pièces reçues',        desc: 'Qui a fourni quoi, pièces manquantes, relances', defaut: '__synthese__' },
+    { id: 'comparer', n: 2, label: 'Comparer les offres',  desc: 'Prix et réponses lus automatiquement, notation, exports', defaut: '__bpu_std__' },
+    { id: 'diffuser', n: 3, label: 'Diffuser aux centres', desc: 'Classement et copie vers le SharePoint des CLCC', defaut: '__classement__' },
   ];
-
-  // Ajout des onglets d'analyse xlsx si des données ont été importées
+  const COMPARAISONS = [
+    { id: '__bpu_std__',   label: 'Prix',                    desc: 'Bordereaux de prix unitaires (BPU) : les prix de tous les candidats, article par article, dans un même tableau.' },
+    { id: '__qt_std__',    label: 'Questionnaire technique', desc: 'Questionnaire technique (QT, annexe au CCTP) : les réponses des candidats, question par question.' },
+    { id: '__rse_std__',   label: 'Questionnaire RSE',       desc: 'Questionnaire de responsabilité sociale et environnementale : les réponses des candidats côte à côte.' },
+    { id: '__chiffrage__', label: 'Chiffrage',               desc: 'Annexe de chiffrage (simulation ou mission type chiffrée par les candidats) : les montants côte à côte.' },
+  ];
+  // Onglets issus d'une grille d'analyse Excel importée
   if (analysisData) {
-    tabs.push({ id:"__overview__", label:"Vue d'ensemble" });
-    analysisData.sections.forEach(s => tabs.push({ id:s.name, label:s.name }));
-    tabs.push({ id:"__tco__", label:"Finances" });
+    COMPARAISONS.push({ id: '__overview__', label: "Notation — vue d'ensemble", desc: "Classement et scores issus de la grille d'analyse importée." });
+    analysisData.sections.forEach(sec => COMPARAISONS.push({ id: sec.name, label: sec.name, desc: "Notation de la section « " + sec.name + " » de la grille d'analyse." }));
+    COMPARAISONS.push({ id: '__tco__', label: 'Finances', desc: "Synthèse financière de la grille d'analyse." });
   }
+  const etapeActive = activeTab === '__qc__' ? 'outils'
+    : activeTab === '__classement__' ? 'diffuser'
+    : COMPARAISONS.some(c => c.id === activeTab) ? 'comparer' : 'pieces';
+  const comparaison = COMPARAISONS.find(c => c.id === activeTab);
 
   return (
     <Layout title={layoutTitle} sub={"\u2014 Analyse des offres"}>
@@ -2076,29 +2173,101 @@ export default function AnalyseMarche() {
         onDropFolder={handleDropFolder}
       />
 
-      <div className="tabs" style={{ marginBottom:16 }}>
-        {tabs.map(tab => (
-          <div key={tab.id} className={'tab' + (activeTab === tab.id ? ' active' : '')} onClick={() => setActiveTab(tab.id)}>
-            {tab.label}
-          </div>
-        ))}
+      {/* Étapes du module */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10, marginBottom: 8 }}>
+        {ETAPES.map(e => {
+          const on = etapeActive === e.id;
+          return (
+            <button key={e.id} onClick={() => setActiveTab(e.defaut)} style={{
+              textAlign: 'left', fontFamily: 'inherit', cursor: 'pointer', padding: '12px 14px', borderRadius: 12, minWidth: 0,
+              border: on ? '2px solid var(--orange)' : '1px solid var(--border-strong)', background: on ? 'var(--orange-soft)' : 'var(--surface)',
+              display: 'flex', gap: 12, alignItems: 'center',
+            }}>
+              <span style={{ width: 28, height: 28, borderRadius: 14, flexShrink: 0, background: on ? 'var(--orange)' : '#e5e7eb', color: on ? '#fff' : '#4b5563', fontWeight: 700, fontSize: 14, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>{e.n}</span>
+              <span style={{ minWidth: 0 }}>
+                <span style={{ display: 'block', fontSize: 14.5, fontWeight: 700, color: 'var(--text)' }}>{e.label}</span>
+                <span style={{ display: 'block', fontSize: 12, color: 'var(--text-3)' }}>{e.desc}</span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <div style={{ textAlign: 'right', marginBottom: 12 }}>
+        <button onClick={() => setActiveTab('__qc__')} style={{ background: 'none', border: 'none', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12, color: etapeActive === 'outils' ? 'var(--orange-h)' : 'var(--text-3)', textDecoration: 'underline' }}>
+          Outil : mesurer la fiabilité de la détection (contrôle qualité)
+        </button>
       </div>
 
-      {activeTab === "__annuaire__" && (
-        <AnnuaireTab annuaire={annuaire} edits={edits} setCell={setCell}
-          config={dynDocLabels ? { ...config, docLabels: dynDocLabels } : config} />
+      {etapeActive === 'comparer' && (() => {
+        const r = resumePipeline(pipe.res);
+        const nomMarche = marche?.reference || marche?.nom || dirPath || 'marche';
+        const pastille = (ok, texte) => (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 10px', borderRadius: 999, fontSize: 12.5, fontWeight: 600,
+            background: ok ? '#dcfce7' : '#f3f4f6', color: ok ? '#166534' : '#6b7280' }}>{ok ? '✓' : '—'} {texte}</span>
+        );
+        return (
+          <div className="card" style={{ marginBottom: 14 }}>
+            <div className="card-body" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+              {pipe.etat === 'encours' && <span style={{ fontSize: 13, color: 'var(--text-2)' }}>Lecture automatique des offres… {pipe.message}</span>}
+              {pipe.etat === 'erreur' && <span style={{ fontSize: 13, color: '#b91c1c' }}>Lecture des offres impossible : {pipe.message}</span>}
+              {pipe.etat === 'attente' && <span style={{ fontSize: 13, color: 'var(--text-3)' }}>{dirHandle ? 'Les prix et questionnaires seront lus dès que le dossier aura été analysé.' : 'Sélectionnez le dossier des offres : prix et questionnaires sont lus automatiquement.'}</span>}
+              {pipe.etat === 'fini' && r && (<>
+                <span style={{ fontSize: 13, color: 'var(--text-2)', fontWeight: 600 }}>Lu automatiquement :</span>
+                {pastille(r.prix > 0, `Prix — ${r.prix} fournisseur(s)${r.variantesPrix ? ' + ' + r.variantesPrix + ' variante(s)' : ''}`)}
+                {pastille(r.qt > 0, `Questionnaire technique — ${r.qt}${r.variantesQt ? ' + ' + r.variantesQt + ' variante(s)' : ''}`)}
+                {pastille(r.rse > 0, `Questionnaire RSE — ${r.rse}`)}
+              </>)}
+              <span style={{ marginLeft: 'auto', display: 'inline-flex', gap: 8, flexWrap: 'wrap' }}>
+                {dirHandle && pipe.etat !== 'encours' && (
+                  <button className="btn btn-sm" onClick={() => demarrerPipeline(dirHandle)}>{pipe.etat === 'fini' ? 'Relire' : 'Lire les offres'}</button>
+                )}
+                <button className="btn btn-primary" disabled={!(r && r.qt > 0)} onClick={commencerNotation}
+                  title="Ouvre la notation avec les réponses de tous les questionnaires techniques">Commencer la notation</button>
+              </span>
+            </div>
+            {pipe.etat === 'fini' && r && (
+              <div className="card-body" style={{ borderTop: '1px solid var(--border)', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 13, color: 'var(--text-2)', fontWeight: 600 }}>Exporter (Excel) :</span>
+                <button className="btn btn-sm" disabled={!r.prix} onClick={() => exporterPrix(pipe.res.bpu, nomMarche)}>Prix compilés</button>
+                <button className="btn btn-sm" disabled={!r.qt} onClick={() => exporterQuestionnaire(pipe.res.qt, 'QT', nomMarche)}>Questionnaire technique</button>
+                <button className="btn btn-sm" disabled={!r.rse} onClick={() => exporterQuestionnaire(pipe.res.rse, 'RSE', nomMarche)}>Questionnaire RSE</button>
+                <button className="btn btn-sm" disabled={!annuaire.length} onClick={() => exporterPieces(annuaire, (dynDocLabels || config.docLabels) || [], nomMarche)}>Pièces reçues et contacts</button>
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {etapeActive === 'comparer' && (
+        <div style={{ marginBottom: 16 }}>
+          <div className="tabs" style={{ marginBottom: 8, flexWrap: 'wrap' }}>
+            {COMPARAISONS.map(c => (
+              <div key={c.id} className={'tab' + (activeTab === c.id ? ' active' : '')} onClick={() => setActiveTab(c.id)}>{c.label}</div>
+            ))}
+          </div>
+          {comparaison && <div style={{ fontSize: 13, color: 'var(--text-2)' }}>{comparaison.desc}</div>}
+        </div>
+      )}
+
+      {activeTab === "__synthese__" && (
+        <SyntheseOffresTab annuaire={annuaire} edits={edits} marche={marche || { id }} dirHandle={dirHandle} setCell={setCell}
+          docLabels={(dynDocLabels || config.docLabels) || []}
+          renderTableau={() => (
+            <AnnuaireTab annuaire={annuaire} edits={edits} setCell={setCell}
+              config={dynDocLabels ? { ...config, docLabels: dynDocLabels } : config} />
+          )} />
       )}
 
       {activeTab === "__bpu_std__" && (
-        <StandardisationBpuTab dirHandle={dirHandle} marcheId={id} />
+        <StandardisationBpuTab key={'bpu' + pipe.version} dirHandle={dirHandle} marcheId={id} />
       )}
 
       {activeTab === "__qt_std__" && (
-        <StandardisationQuestionnaireTab dirHandle={dirHandle} marcheId={id} subdir="QT" docType="QT" label="QT" />
+        <StandardisationQuestionnaireTab key={'qt' + pipe.version} dirHandle={dirHandle} marcheId={id} subdir="QT" docType="QT" label="QT" />
       )}
 
       {activeTab === "__rse_std__" && (
-        <StandardisationQuestionnaireTab dirHandle={dirHandle} marcheId={id} subdir="RSE" docType="RSE" label="RSE" />
+        <StandardisationQuestionnaireTab key={'rse' + pipe.version} dirHandle={dirHandle} marcheId={id} subdir="RSE" docType="RSE" label="RSE" />
       )}
 
       {activeTab === "__qc__" && (
@@ -2113,9 +2282,8 @@ export default function AnalyseMarche() {
         <div className="fade-in">
           <div className="card" style={{ marginBottom:16 }}>
             <div className="card-body" style={{ display:"flex", gap:12, alignItems:"center" }}>
-              <button className="btn btn-primary" onClick={handleCompileChiffrage} disabled={compilingChiffrage || !dirHandle}>
-                {compilingChiffrage ? 'Compilation\u2026' : 'Compiler le Chiffrage'}
-              </button>
+<span style={{ fontSize: 13, color: 'var(--text-3)' }}>{pipe.etat === 'encours' ? 'Lecture des annexes de chiffrage…' : Object.keys(chiffrageData || {}).length ? 'Annexes de chiffrage lues automatiquement, une colonne par candidat.' : (dirHandle ? '' : 'Sélectionnez le dossier des offres : le chiffrage est lu automatiquement.')}</span>
+              {chiffrageMsg && <span style={{ fontSize: 13, color: 'var(--amber-text)' }}>{chiffrageMsg}</span>}
             </div>
           </div>
           <ComparatifTab data={chiffrageData} title="Chiffrage" emptyMsg="Aucune donn\u00e9e Chiffrage" />

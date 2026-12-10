@@ -26,7 +26,7 @@ function classifyFileName(name) {
   // aussi "Annexe 5" dans leur nom (ex: "Annexe 5 - Questionnaire DD").
   if (/contact|annexe.?4|interlocuteur|coordonn|referent|correspondant/i.test(l)) return 'Contacts';
   if (/rse|developpement.?durable|d[eé]veloppement.?durable|durable|environn/i.test(l)) return 'RSE';
-  if (/(?:^|[\s_\-])qt(?:[\s_\-.]|$)|questionnaire.?tech|questionnaire.?technique|annexe.?1/i.test(l)) return 'QT';
+  if (/(?:^|[\s_\-])qtl?(?:[\s_\-.]|$)|questionnaire.?tech|questionnaire.?technique|annexe.?1/i.test(l)) return 'QT';
   // Fallback : un fichier "questionnaire" sans mot-clé RSE/durable → probablement un QT
   if (/questionnaire/i.test(l) && !/rse|durable|environn/i.test(l)) return 'QT';
   if (/chiffrage|annexe.?3|mission.?type|simulation/i.test(l)) return 'Chiffrage';
@@ -43,8 +43,30 @@ const SKIP_DIRS = new Set(['standardises', 'compilation', '__pycache__', 'node_m
  * Si le sous-dossier n'existe pas → rangement virtuel : descend récursivement
  * dans les dossiers fournisseurs et classifie chaque fichier par catégorie.
  */
+/**
+ * Descend dans un dossier enveloppe : un sous-dossier unique qui contient lui-même
+ * les dossiers des fournisseurs (ex. « 5. Offres / Offres cyber / <fournisseur> »),
+ * même si un fichier (tableau d'ouverture des plis…) est posé à côté de lui.
+ */
+async function resolveOffersRoot(rootHandle) {
+  let root = rootHandle;
+  for (let depth = 0; depth < 3; depth++) {
+    const dirs = [];
+    for await (const [name, handle] of root.entries()) {
+      if (handle.kind === 'directory' && !name.startsWith('.') && !name.startsWith('~')) dirs.push({ name, handle });
+    }
+    if (dirs.length !== 1 || /^lot\s*\d+$/i.test(dirs[0].name.trim()) || SKIP_DIRS.has(normStr(dirs[0].name))) break;
+    let inner = 0;
+    for await (const [, h] of dirs[0].handle.entries()) if (h.kind === 'directory') inner++;
+    if (inner < 2) break;
+    root = dirs[0].handle;
+  }
+  return root;
+}
+
 async function listXlsxInSubdir(rootHandle, subdirName) {
   const norm = s => normStr(s);
+  rootHandle = await resolveOffersRoot(rootHandle);
   // 1. Chemin direct : sous-dossier explicite
   let target = null;
   for await (const [name, handle] of rootHandle.entries()) {
@@ -84,7 +106,7 @@ async function listXlsxInSubdir(rootHandle, subdirName) {
         if (norm(cat) !== wanted) continue;
         // Préfixe le nom du fichier par le fournisseur pour que les compileurs
         // puissent extraire le supplier name via fournisseurFromFilename().
-        const sup = supplierName ? supplierName.replace(/\s+(ok|OK|valid[eé])\s*$/i, '').trim() : '';
+        const sup = supplierName ? supplierName.replace(/\s+(ok|OK|valid[eé])\s*$/i, '').replace(/[\s\-_]+non[\s\-_]*conformes?\s*$/i, '').trim() : '';
         const safeSup = sup.replace(/[\\/:*?"<>|]/g, '_');
         const fileName = sup ? `${safeSup} - ${name}` : name;
         gathered.push({ name: fileName, handle, _originalName: name });
@@ -96,6 +118,81 @@ async function listXlsxInSubdir(rootHandle, subdirName) {
 }
 
 /**
+ * Étiquette d'offre lue dans un nom de fichier : « Base », « Variante 1 », « Option Create »,
+ * ou le produit entre parenthèses (« (VIP6 AI) »). null si le nom n'en porte pas.
+ */
+export function etiquetteVariante(nom) {
+  const n = String(nom || '').replace(/\.xlsx?$/i, '');
+  let m;
+  if ((m = n.match(/variante?s?[\s_\-]*(\d+)/i))) return 'Variante ' + parseInt(m[1], 10);
+  if ((m = n.match(/(?:^|[\s_\-])v(?:ar)?[\s_\-]?(\d)(?=[\s_\-.)]|$)/i))) return 'Variante ' + m[1];
+  if (/variant/i.test(n)) return 'Variante';
+  if ((m = n.match(/(?:^|[\s_\-])opt(?:ion)?[\s_\-]*([A-Za-z0-9]{2,})/i))) return 'Option ' + m[1];
+  if (/(?:^|[\s_\-(])base(?=[\s_\-.)]|$)/i.test(n)) return 'Base';
+  // Produit entre parenthèses en fin de nom ; pas un numéro de copie ni une mention de version ou de signature
+  if ((m = n.match(/\(([^)]{2,40})\)\s*$/)) && !/^\d+$|version|copie|copy|final|sign|maj|modifi|20\d\d/i.test(m[1].trim())) return m[1].trim();
+  return null;
+}
+
+/**
+ * Répartit les fichiers d'un même fournisseur quand plusieurs répondent au même lot (offre de base
+ * et variantes) : l'offre principale reste sous le nom du fournisseur, chaque variante devient une
+ * offre à part, « Fournisseur — Variante 1 », pour être comparée et notée séparément.
+ * @param {Array} resultats  un résultat par fichier ({ fournisseur, sourceFile, _nomOriginal, … })
+ * @param {(r)=>Array<[string, number|null, any]>} blocsDe  [clé du bloc, lot, bloc] pour chaque lot / section du fichier
+ * @param {(r, cle, bloc)=>void} poser  range un bloc dans un résultat
+ * @param {(bloc)=>number} poids  mesure de remplissage (pour départager les doublons)
+ */
+function repartirVariantes(resultats, blocsDe, poser, poids, vide) {
+  const parFournisseur = new Map();
+  for (const r of resultats) {
+    const k = (r.fournisseur || '').toLowerCase().trim();
+    if (!parFournisseur.has(k)) parFournisseur.set(k, []);
+    parFournisseur.get(k).push(r);
+  }
+  const sortie = [];
+  for (const fichiers of parFournisseur.values()) {
+    const principal = { ...fichiers[0], ...vide(fichiers[0]) };
+    const variantes = new Map(); // étiquette → résultat
+    // Fichiers candidats par lot
+    const parLot = new Map();
+    for (const f of fichiers) for (const [, lot] of blocsDe(f)) {
+      const kl = lot == null ? 'sans' : String(lot);
+      if (!parLot.has(kl)) parLot.set(kl, new Set());
+      parLot.get(kl).add(f);
+    }
+    const role = new Map(); // `${lot}|${index fichier}` → étiquette ('' = offre principale)
+    for (const [kl, set] of parLot) {
+      const cands = [...set];
+      if (kl === 'sans' || cands.length === 1) { cands.forEach(f => role.set(kl + '|' + fichiers.indexOf(f), '')); continue; }
+      const etiq = cands.map(f => etiquetteVariante(f._nomOriginal || f.sourceFile));
+      // Seuls les fichiers dont le nom annonce une variante ou une option deviennent une offre à part.
+      // Les autres (copies d'un même fichier dans plusieurs dossiers, versions successives) restent
+      // fusionnés dans l'offre principale, où le plus rempli l'emporte.
+      const aBase = etiq.some(e => !e || e === 'Base');
+      cands.forEach((f, i) => {
+        const e = etiq[i];
+        const principalFauteDeBase = !aBase && i === 0; // que des variantes : la première tient lieu d'offre principale
+        role.set(kl + '|' + fichiers.indexOf(f), (!e || e === 'Base' || principalFauteDeBase) ? '' : e);
+      });
+    }
+    fichiers.forEach((f, idx) => {
+      for (const [cle, lot, bloc] of blocsDe(f)) {
+        const e = role.get((lot == null ? 'sans' : String(lot)) + '|' + idx) || '';
+        let cible = principal;
+        if (e) {
+          if (!variantes.has(e)) variantes.set(e, { ...f, ...vide(f), fournisseur: `${f.fournisseur} — ${e}`, fournisseurBase: f.fournisseur, variante: e });
+          cible = variantes.get(e);
+        }
+        poser(cible, cle, bloc, poids);
+      }
+    });
+    sortie.push(principal, ...variantes.values());
+  }
+  return sortie;
+}
+
+/**
  * Détecte les feuilles "Lot N" d'un workbook.
  * @returns Map<lotNum, sheetName>
  */
@@ -103,7 +200,9 @@ function detectLotSheets(wb) {
   const lots = new Map();
   for (const sn of wb.SheetNames) {
     const m = normStr(sn).match(/lot\s*(\d+)/);
-    if (m) lots.set(parseInt(m[1], 10), sn);
+    // Plusieurs feuilles pour un même lot (« Lot 2 - TJM », « Lot 2 - Cas d'usage ») : on garde la première,
+    // qui porte la grille de prix unitaires.
+    if (m && !lots.has(parseInt(m[1], 10))) lots.set(parseInt(m[1], 10), sn);
   }
   return lots;
 }
@@ -127,7 +226,24 @@ export async function processBpuFile(fileHandle, filename, marcheId) {
   if (!lotSheets.size) {
     // Pas de feuilles "Lot N" — on essaie quand même la première feuille
     const firstSheet = wb.SheetNames[0];
-    if (firstSheet) lotSheets.set(0, firstSheet);
+    // Le lot peut être écrit en tête de feuille (« Lot 13 : Solutions d'intelligence artificielle »)
+    // ou dans le nom du fichier (« …_Lot13_… », « PPE047_L13_… »).
+    let lotDeduit = 0;
+    if (firstSheet) {
+      const tete = sheetToMatrix(wb.Sheets[firstSheet]).slice(0, 20);
+      for (const row of tete) {
+        for (const c of row || []) {
+          const m = typeof c === 'string' && c.match(/^\s*lot\s*(?:n[°o]\s*)?(\d{1,2})\s*(?:[:\-–—]|$)/i);
+          if (m) { lotDeduit = parseInt(m[1], 10); break; }
+        }
+        if (lotDeduit) break;
+      }
+      if (!lotDeduit) {
+        const m = String(filename || '').match(/lots?[\s_\-]*(?:n[°o]\s*)?(\d{1,2})(?!\d)/i) || String(filename || '').match(/(?:^|[\s_\-])L0?(\d{1,2})(?=[\s_\-.])/);
+        if (m) lotDeduit = parseInt(m[1], 10);
+      }
+    }
+    if (firstSheet) lotSheets.set(lotDeduit, firstSheet);
   }
 
   let totalConf = 0;
@@ -159,6 +275,26 @@ export async function processBpuFile(fileHandle, filename, marcheId) {
       unmapped = auto.unmapped;
       missing = auto.missing;
       ambiguous = auto.ambiguous;
+    }
+
+    // Bordereau au forfait : une seule colonne « Montant € HT », pas de prix unitaire.
+    // Le montant tient lieu de prix de la ligne.
+    if (!userValidated && mapping.puHT == null && mapping.remise == null && mapping.totalHT != null) {
+      const { totalHT, ...reste } = mapping;
+      mapping = { ...reste, puHT: totalHT };
+      missing = missing.filter(f => f !== 'puHT' && f !== 'remise');
+      confidence = Math.max(confidence, 0.6);
+    }
+    // Colonne des libellés sans intitulé (grilles « profil | TJM | TVA | TTC ») :
+    // on prend, à gauche du prix, la colonne qui contient le plus de texte.
+    if (!userValidated && mapping.designation == null && mapping.puHT != null) {
+      let best = -1, bestN = 0;
+      for (let c = 0; c < mapping.puHT; c++) {
+        if (Object.values(mapping).includes(c)) continue;
+        const n = dataRows.filter(r => r && r[c] != null && /[a-zà-ÿ]{3}/i.test(String(r[c]))).length;
+        if (n > bestN) { best = c; bestN = n; }
+      }
+      if (best >= 0 && bestN >= 2) mapping = { ...mapping, designation: best };
     }
 
     const { lignes, stats } = applyBpuMapping(dataRows, mapping);
@@ -205,41 +341,52 @@ export async function processBpuFolder(rootHandle, marcheId, onProgress = () => 
     throw new Error('Aucun fichier .xlsx trouvé dans le sous-dossier BPU/');
   }
 
-  // Map fournisseur → result fusionné (lots agrégés depuis BPU + Chiffrage)
-  const byFournisseur = new Map();
+  // Un résultat par fichier, puis répartition entre offre principale et variantes
+  const parFichier = [];
   for (let i = 0; i < allFiles.length; i++) {
-    const { name, handle, _chiffrage } = allFiles[i];
+    const { name, handle, _chiffrage, _originalName } = allFiles[i];
     onProgress(`${i + 1}/${allFiles.length} — ${name}`);
     try {
       const std = await processBpuFile(handle, name, marcheId);
       if (_chiffrage) std.meta.fromChiffrage = true;
-      const key = (std.fournisseur || '').toLowerCase().trim();
-      if (!byFournisseur.has(key)) {
-        byFournisseur.set(key, std);
-      } else {
-        // Fusion : pour chaque lot, on garde celui qui a le plus de lignes "filled"
-        const existing = byFournisseur.get(key);
-        for (const [lotNum, lot] of Object.entries(std.lots)) {
-          const prev = existing.lots[lotNum];
-          const newFilled = lot.meta.stats?.filled || 0;
-          const prevFilled = prev?.meta?.stats?.filled || 0;
-          if (!prev || newFilled > prevFilled) {
-            existing.lots[lotNum] = lot;
-          }
-        }
-      }
+      std._nomOriginal = _originalName || name;
+      parFichier.push(std);
     } catch (e) {
-      const fournisseur = fournisseurFromFilename(name);
-      const key = fournisseur.toLowerCase().trim();
-      if (!byFournisseur.has(key)) {
-        byFournisseur.set(key, {
-          fournisseur, sourceFile: name, lots: {},
-          meta: { detectedType: 'unknown', overallConfidence: 0, userValidated: false, error: String(e) },
-        });
-      }
+      parFichier.push({
+        fournisseur: fournisseurFromFilename(name), sourceFile: name, _nomOriginal: _originalName || name, lots: {},
+        meta: { detectedType: 'unknown', overallConfidence: 0, userValidated: false, error: String(e) },
+      });
     }
   }
-  return Array.from(byFournisseur.values());
+  return repartirVariantes(
+    parFichier,
+    r => Object.entries(r.lots || {}).map(([n, lot]) => [n, Number(n) || null, lot]),
+    (cible, n, lot) => {
+      const prev = cible.lots[n];
+      // Même lot, même offre, plusieurs fichiers (doublon, ou chiffrage en repli) : le plus rempli
+      if (!prev || (lot.meta.stats?.filled || 0) > (prev.meta?.stats?.filled || 0)) cible.lots[n] = lot;
+    },
+    null,
+    () => ({ lots: {} }),
+  );
+}
+
+/** Annexes de chiffrage lues sur un dossier brut (mêmes règles que les bordereaux de prix). */
+export async function processChiffrageFolder(rootHandle, marcheId, onProgress = () => {}) {
+  const files = await listXlsxInSubdir(rootHandle, 'Chiffrage');
+  const parFichier = [];
+  for (let i = 0; i < files.length; i++) {
+    const { name, handle, _originalName } = files[i];
+    onProgress(`${i + 1}/${files.length} — ${name}`);
+    try { const std = await processBpuFile(handle, name, marcheId); std._nomOriginal = _originalName || name; parFichier.push(std); } catch { /* fichier illisible */ }
+  }
+  return repartirVariantes(
+    parFichier,
+    r => Object.entries(r.lots || {}).map(([n, lot]) => [n, Number(n) || null, lot]),
+    (cible, n, lot) => { const prev = cible.lots[n]; if (!prev || (lot.meta.stats?.filled || 0) > (prev.meta?.stats?.filled || 0)) cible.lots[n] = lot; },
+    null,
+    () => ({ lots: {} }),
+  );
 }
 
 // Re-exports pour faciliter l'import (placeholder)
@@ -460,6 +607,73 @@ function extractUnicancerQt(ws) {
 }
 
 /**
+ * Questionnaire RSE (trame Unicancer et trames simples « Thème / Question / Réponse »).
+ * La colonne de réponse est celle intitulée « Réponse (du candidat) » ; la question est
+ * dans la colonne juste à gauche, le thème dans celle d'avant. L'en-tête peut se répéter
+ * à chaque rubrique (« 1 - Rapport RSE | | Réponse du Candidat | Documentation »).
+ */
+function extractUnicancerRse(ws) {
+  const matrix = sheetToMatrix(ws);
+  const RX_REP = /^reponses?(\s+(du|de la|des))?(\s+(candidats?|fournisseurs?|soumissionnaires?))?$/;
+  let aCol = -1, docCol = -1, headerIdx = -1;
+  for (let r = 0; r < Math.min(30, matrix.length) && headerIdx < 0; r++) {
+    const row = matrix[r] || [];
+    for (let c = 1; c < row.length; c++) {
+      if (!isEmpty(row[c]) && RX_REP.test(normStr(row[c]))) { headerIdx = r; aCol = c; break; }
+    }
+    if (headerIdx >= 0) docCol = row.findIndex((v, c) => c > aCol && /documentation|justificatif|preuve|commentaire/.test(normStr(v || '')));
+  }
+  const titre = v => String(v).trim();
+  if (headerIdx < 0) {
+    // Trame sans en-tête « Réponse » (ex. annexe 6 PPE033) : question | consigne au candidat | réponse
+    const nbQ = {};
+    for (const row of matrix) (row || []).forEach((v, c) => { if (!isEmpty(v) && /\?\s*$/.test(titre(v))) nbQ[c] = (nbQ[c] || 0) + 1; });
+    const best = Object.entries(nbQ).sort((a, b) => b[1] - a[1])[0];
+    if (!best || best[1] < 3) return null;
+    const q = parseInt(best[0], 10);
+    const nbConsignes = matrix.filter(r => /^(le candidat|o\/n|oui\/non|precision|a preciser|si oui)/.test(normStr((r || [])[q + 1] || ''))).length;
+    const a = nbConsignes >= 3 ? q + 2 : q + 1;
+    let th = '';
+    const its = [];
+    for (const row of matrix) {
+      if (!row || isEmpty(row[q])) continue;
+      const question = titre(row[q]);
+      const seule = row.every((v, c) => c === q || isEmpty(v));
+      if (seule && !/\?\s*$/.test(question)) { if (question.length < 80 && !/^(annexe|fournisseur|marche|communs?)\b/.test(normStr(question))) th = question; continue; }
+      if (question.length < 5) continue;
+      its.push({ question, reponse: isEmpty(row[a]) ? '' : titre(row[a]), detail: '', theme: th, documentation: '' });
+    }
+    if (its.length < 2) return null;
+    const rep = its.filter(it => it.reponse).length;
+    return { items: its, stats: { total: its.length, answered: rep, empty: its.length - rep } };
+  }
+  const qCol = aCol - 1, tCol = aCol - 2;
+  let theme = tCol >= 0 && !isEmpty(matrix[headerIdx][tCol]) && !HEADER_LABEL_RE.test(titre(matrix[headerIdx][tCol])) ? titre(matrix[headerIdx][tCol]) : '';
+  const items = [];
+  for (let r = headerIdx + 1; r < matrix.length; r++) {
+    const row = matrix[r] || [];
+    // En-tête répété = nouvelle rubrique
+    if (!isEmpty(row[aCol]) && RX_REP.test(normStr(row[aCol]))) {
+      if (tCol >= 0 && !isEmpty(row[tCol])) theme = titre(row[tCol]); else if (!isEmpty(row[qCol])) theme = titre(row[qCol]);
+      continue;
+    }
+    let question = !isEmpty(row[qCol]) ? titre(row[qCol]) : '';
+    const sousTheme = tCol >= 0 && !isEmpty(row[tCol]) ? titre(row[tCol]) : '';
+    if (!question && sousTheme && !isEmpty(row[aCol])) question = sousTheme; // question portée par la colonne thème
+    if (question.length < 3 || HEADER_LABEL_RE.test(question)) continue;
+    const reponse = isEmpty(row[aCol]) ? '' : titre(row[aCol]);
+    items.push({
+      question, reponse, detail: '',
+      theme: theme && sousTheme && sousTheme !== question ? `${theme} — ${sousTheme}` : (theme || (sousTheme !== question ? sousTheme : '')),
+      documentation: docCol >= 0 && !isEmpty(row[docCol]) ? titre(row[docCol]) : '',
+    });
+  }
+  if (items.length < 2) return null;
+  const answered = items.filter(it => it.reponse).length;
+  return { items, stats: { total: items.length, answered, empty: items.length - answered } };
+}
+
+/**
  * Traite un fichier questionnaire (QT ou RSE).
  * @param {string} docType - 'QT' | 'RSE'
  * @returns {Promise<{fournisseur, sourceFile, sections, meta}>}
@@ -474,9 +688,10 @@ export async function processQuestionnaireFile(fileHandle, filename, docType, ma
   const fileLotMatch = filename.match(/lot\s*(\d+)/i);
   const fileLotNum = fileLotMatch ? parseInt(fileLotMatch[1], 10) : null;
 
-  for (const sheetName of wb.SheetNames) {
-    // Ne traite que les feuilles "Lot N" (réponses par lot)
-    if (!/lot\s*\d+/i.test(sheetName)) continue;
+  // Feuilles « Lot N » s'il y en a (réponses par lot) ; sinon toutes les feuilles :
+  // un questionnaire RSE tient en général sur une feuille unique sans numéro de lot.
+  const feuillesLot = wb.SheetNames.filter(n => /lot\s*\d+/i.test(n));
+  for (const sheetName of (feuillesLot.length ? feuillesLot : wb.SheetNames)) {
     // Si le fichier cible un lot précis, ignorer les feuilles des autres lots
     const sheetLotMatch = sheetName.match(/lot\s*(\d+)/i);
     if (fileLotNum && sheetLotMatch && parseInt(sheetLotMatch[1], 10) !== fileLotNum) continue;
@@ -489,6 +704,10 @@ export async function processQuestionnaireFile(fileHandle, filename, docType, ma
     if (docType === 'QT') {
       const u = extractUnicancerQt(ws);
       if (u) { items = u.items; stats = u.stats; confidence = 0.95; }
+    }
+    if (docType === 'RSE') {
+      const u = extractUnicancerRse(ws);
+      if (u) { items = u.items; stats = u.stats; confidence = 0.9; }
     }
     // 2. Mapping par headers génériques
     if (!items.length && headerRowIdx >= 0 && headers.length) {
@@ -513,11 +732,16 @@ export async function processQuestionnaireFile(fileHandle, filename, docType, ma
 
     // Détecte un éventuel numéro de lot dans le nom de feuille
     const lotMatch = sheetName.match(/lot\s*(\d+)/i);
-    const sectionKey = lotMatch ? `lot${lotMatch[1]}` : sheetName;
+    // Questionnaire technique remis en un fichier par lot (« QTL_Lot10_… », « PPE047_L13_… ») dont les
+    // feuilles sont des chapitres : le lot vient du nom du fichier, et chaque chapitre reste distinct par lot.
+    const lotFichier = !lotMatch && docType === 'QT'
+      ? (fileLotNum || parseInt((filename.match(/(?:^|[\s_\-])L0?(\d{1,2})(?=[\s_\-.])/) || [])[1] || '0', 10) || null)
+      : null;
+    const sectionKey = lotMatch ? `lot${lotMatch[1]}` : (lotFichier ? `lot${lotFichier} · ${sheetName}` : sheetName);
 
     sections[sectionKey] = {
       sheetSource: sheetName,
-      lotNum: lotMatch ? parseInt(lotMatch[1], 10) : null,
+      lotNum: lotMatch ? parseInt(lotMatch[1], 10) : lotFichier,
       items,
       stats,
       mappingConfidence: confidence,
@@ -547,7 +771,9 @@ export async function processQuestionnaireFolder(rootHandle, subdirName, docType
     const { name, handle } = files[i];
     onProgress(`${i + 1}/${files.length} — ${name}`);
     try {
-      results.push(await processQuestionnaireFile(handle, name, docType, marcheId));
+      const r = await processQuestionnaireFile(handle, name, docType, marcheId);
+      r._nomOriginal = files[i]._originalName || name;
+      results.push(r);
     } catch (e) {
       results.push({
         fournisseur: fournisseurFromFilename(name),
@@ -556,21 +782,18 @@ export async function processQuestionnaireFolder(rootHandle, subdirName, docType
       });
     }
   }
-  // Dédoublonne par fournisseur : si plusieurs fichiers pour le même fournisseur,
-  // fusionne les sections (lot par lot, en gardant celle qui a le plus de réponses).
-  const merged = new Map();
-  for (const r of results) {
-    const key = (r.fournisseur || '').toLowerCase().trim();
-    if (!merged.has(key)) { merged.set(key, r); continue; }
-    const existing = merged.get(key);
-    for (const [secKey, sec] of Object.entries(r.sections || {})) {
-      const prev = existing.sections[secKey];
-      if (!prev || (sec.stats?.answered || 0) > (prev.stats?.answered || 0)) {
-        existing.sections[secKey] = sec;
-      }
-    }
-  }
-  return Array.from(merged.values());
+  // Plusieurs fichiers pour un même fournisseur : les sections sont fusionnées (la plus répondue gagne),
+  // sauf quand deux fichiers répondent au même lot : ce sont alors une offre de base et ses variantes.
+  return repartirVariantes(
+    results,
+    r => Object.entries(r.sections || {}).map(([k, sec]) => [k, docType === 'QT' ? (sec.lotNum ?? null) : null, sec]),
+    (cible, k, sec) => {
+      const prev = cible.sections[k];
+      if (!prev || (sec.stats?.answered || 0) > (prev.stats?.answered || 0)) cible.sections[k] = sec;
+    },
+    null,
+    () => ({ sections: {} }),
+  );
 }
 
 export { mapQuestionnaireHeaders, applyQuestionnaireMapping } from './mappers/questionnaireMapper.js';

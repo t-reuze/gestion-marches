@@ -37,6 +37,9 @@ export const BPU_ALIASES = {
     'tarif ht', 'tarif unitaire ht', 'tarif unitaire', 'pu jour ht',
     'puht jour', 'pu jour', 'puht/jour', 'pu/jour', 'tarif/jour',
     'tarif jour', 'taux jour', 'puht/heure', 'pu heure', 'tarif heure',
+    // Grilles de taux journaliers (prestations intellectuelles)
+    'tjm', 'tjm ht', 'tjm lisse', 'taux journalier', 'taux journalier moyen', 'prix journalier',
+    'daily rate', 'unit price', 'prix unitaire eur ht',
   ],
   remise: [
     'remise', '% remise', 'taux remise', 'pct remise', 'pourcentage remise',
@@ -48,7 +51,7 @@ export const BPU_ALIASES = {
     'total ht', 'montant ht', 'total', 'montant', 'total ligne', 'sous total',
     'total general', 'cout total', 'total prix',
     'prix ht/jour remise', 'prix remise', 'prix ht remise',
-    'prix ht/heure remise', 'tarif remise',
+    'prix ht/heure remise', 'tarif remise', 'puht remise', 'pu ht remise',
   ],
 };
 
@@ -114,6 +117,18 @@ export function mapBpuHeaders(headers) {
     usedCols.add(cand.col);
   }
 
+  // Repli TTC : certaines annexes (chiffrage d'une mission type) ne donnent que des prix TTC.
+  // On ne les prend que si aucune colonne hors taxes n'a été trouvée pour le champ.
+  const repli = [
+    ['puHT', /(?:^|[^a-z])pu ?ttc|prix unitaire ttc|tarif ttc|prix ttc (?:jour|heure|unitaire)/],
+    ['totalHT', /prix ttc|total ttc|montant ttc|cout ttc|prix (?:de la )?mission/],
+  ];
+  for (const [field, rx] of repli) {
+    if (field in mapping) continue;
+    const col = headers.findIndex((h, i) => !usedCols.has(i) && rx.test(String(h || '')));
+    if (col >= 0) { mapping[field] = col; usedCols.add(col); usedFields.add(field); candidates.push({ field, col, score: 0.6 }); }
+  }
+
   // Ambiguïtés : champs avec plusieurs candidats au même score max
   const ambiguous = [];
   for (const field of BPU_TARGET_FIELDS) {
@@ -176,8 +191,14 @@ export function applyBpuMapping(dataRows, mapping) {
       extra: {},
     };
 
+    // Prix exprimé en toutes lettres : « inclus dans l'offre de base », « offert », « gratuit »
+    const enLettres = ['puHT', 'totalHT'].map(k => (k in mapping ? String(row[mapping[k]] ?? '') : '')).find(t => /inclus|offert|gratuit|sans surco[uû]t|compris/i.test(t));
+    if (enLettres) ligne.mention = 'inclus';
+
     const hasDesignation = typeof ligne.designation === 'string' && ligne.designation.trim();
-    const hasPriceField = ligne.puHT !== null || ligne.remise !== null;
+    // Une ligne est chiffrée si elle porte un prix unitaire, un prix remisé (certains candidats ne
+    // remplissent que celui-ci), une remise, ou la mention « inclus »
+    const hasPriceField = ligne.puHT !== null || ligne.totalHT !== null || ligne.remise !== null || !!ligne.mention;
     if (!hasDesignation && !hasPriceField) continue;
 
     lignes.push(ligne);

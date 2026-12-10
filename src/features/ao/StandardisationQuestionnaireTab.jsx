@@ -7,6 +7,8 @@ import React, { useState, useEffect } from 'react';
 
 const __qResultsCache = new Map();
 const __qKey = (m, d) => `${m}::${d}`;
+/** Dépose dans l'onglet les résultats de la lecture automatique (voir pipelineOffres.js). */
+export function primeQuestionnaireCache(marcheId, docType, results) { __qResultsCache.set(__qKey(marcheId, docType), results); }
 import { useNavigate } from 'react-router-dom';
 import { processQuestionnaireFolder } from '../../utils/analysePipeline/index.js';
 import { useNotation } from '../../context/NotationContext';
@@ -14,7 +16,7 @@ import { useNotation } from '../../context/NotationContext';
 const VENDOR_COLORS = ['#B91C1C','#1A6B3A','#7C3AED','#1A4FA8','#0F7285','#9D3FAF','#C2410C','#0E7490'];
 
 /** Construit une session de notation à partir des résultats standardisés QT. */
-function buildNotationSession(results, docType) {
+export function buildNotationSession(results, docType) {
   // Vendors = fournisseurs avec au moins une réponse
   const valid = results.filter(r =>
     Object.values(r.sections || {}).some(s => (s.stats?.answered || 0) > 0)
@@ -121,8 +123,8 @@ export default function StandardisationQuestionnaireTab({ dirHandle, marcheId, s
     <div className="fade-in">
       <div className="card" style={{ marginBottom: 16 }}>
         <div className="card-body" style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-          <button className="btn btn-primary" onClick={run} disabled={running || !dirHandle}>
-            {running ? 'Pipeline en cours…' : `Lancer le pipeline ${label}`}
+          <button className="btn btn-sm" onClick={run} disabled={running || !dirHandle}>
+            {running ? 'Lecture en cours…' : (results.length ? 'Relire les questionnaires' : 'Lire les questionnaires')}
           </button>
           {progress && <span style={{ color: '#6b7280', fontSize: 13 }}>{progress}</span>}
           {!dirHandle && <span style={{ color: '#9ca3af', fontSize: 13 }}>Sélectionne un dossier d'abord</span>}
@@ -145,7 +147,7 @@ export default function StandardisationQuestionnaireTab({ dirHandle, marcheId, s
                 setTimeout(() => navigate('/marche/' + marcheId + '/notation'), 600);
               }}
             >
-              → Importer dans la notation
+              Commencer la notation
             </button>
           )}
         </div>

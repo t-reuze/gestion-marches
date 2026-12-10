@@ -145,9 +145,14 @@ const RX_COMPLEMENT = /^compl[eéè]ments?\s+(?:\d+\s+)?(.+?)(?:\s+lot\s+.*)?$/i
  */
 export function groupFiles(paths) {
   let split = paths.map(p => ({ path: p, seg: p.split('/') }));
-  // Retire les dossiers enveloppes communs à tous les fichiers
-  while (split.length && split.every(f => f.seg.length > 1 && f.seg[0] === split[0].seg[0])) {
-    split = split.map(f => ({ ...f, seg: f.seg.slice(1) }));
+  // Retire les dossiers enveloppes : un dossier unique qui contient tous les sous-dossiers
+  // (les fichiers posés à côté de lui, ex. un tableau d'ouverture des plis, restent « communs »).
+  for (let garde = 0; garde < 4; garde++) {
+    const enDossier = split.filter(f => f.seg.length > 1);
+    const premier = enDossier[0]?.seg[0];
+    if (!premier || RX_LOT.test(premier) || !enDossier.every(f => f.seg[0] === premier)) break;
+    if (!enDossier.some(f => f.seg.length > 2)) break; // ce dossier contient directement les fichiers : c'est un fournisseur
+    split = split.map(f => f.seg.length > 1 ? { ...f, seg: f.seg.slice(1) } : f);
   }
   return split.map(({ path, seg }) => {
     const dirs = seg.slice(0, -1);
@@ -158,6 +163,8 @@ export function groupFiles(paths) {
     let fournisseur = dirs[i] || '';
     const c = fournisseur.match(RX_COMPLEMENT);
     if (c) fournisseur = c[1].trim();
+    // Marqueur de suivi ajouté par l'acheteur en fin de nom de dossier (« AIXIAL OK », « X validé »)
+    fournisseur = fournisseur.replace(/\s+(ok|valid[eé]e?)\s*$/i, '').trim();
     if (lot == null) { const ml = name.match(/lot[\s_\-]*(\d+)/i); if (ml) lot = parseInt(ml[1], 10); }
     return { path, name, fournisseur, lot, dossiers: dirs.slice(i + 1) };
   });

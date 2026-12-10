@@ -12,7 +12,6 @@ import {
   isClccFolder, compact, journalToCsv, resumeJournal, MODELES, MODELE_DEFAUT, estProtege,
 } from '../../utils/classementClcc';
 
-const PROXY = 'http://localhost:3001';
 const SKIP_DIRS = /(^|\/)(standardis[eé]s|compilation|__pycache__)(\/|$)/i;
 
 const STATUTS = {
@@ -127,7 +126,7 @@ export default function ClassementClccTab({ dirHandle, marche }) {
     if (!aRelire.length) return;
     setClaudeEtat(`Claude classe ${aRelire.length} fichier(s)…`);
     try {
-      const res = await fetch(PROXY + '/api/classement', {
+      const res = await fetch('/api/claude/classement', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           marche: dossierMarche,
@@ -144,9 +143,7 @@ export default function ClassementClccTab({ dirHandle, marche }) {
       setOverrides(next);
       setClaudeEtat(`${(data.items || []).length} fichier(s) classé(s) par Claude — à relire avant diffusion.`);
     } catch (e) {
-      setClaudeEtat(e instanceof TypeError
-        ? 'Proxy local injoignable : lancez « npm run copilot » dans un terminal, puis réessayez.'
-        : 'Échec : ' + e.message);
+      setClaudeEtat('Échec : ' + (e instanceof TypeError ? 'serveur PRISM injoignable, relancez PRISM par le raccourci.' : e.message));
     }
   }
 
@@ -246,7 +243,7 @@ export default function ClassementClccTab({ dirHandle, marche }) {
             <button className="btn btn-sm" onClick={() => { if (window.confirm('Annuler toutes les corrections (manuelles et Claude) ?')) setOverrides({}); }}>Réinitialiser les corrections</button>
           )}
         </div>
-        {claudeEtat && <Note tone={/Échec|injoignable/.test(claudeEtat) ? 'red' : 'blue'}>{claudeEtat}</Note>}
+        {claudeEtat && <Note tone={/Échec/.test(claudeEtat) ? 'red' : 'blue'}>{claudeEtat}</Note>}
         <div style={{ fontSize: 11.5, color: 'var(--text-3)', margin: '8px 0' }}>
           Claude ne reçoit que les noms de fichiers et de dossiers, jamais le contenu des offres.
         </div>

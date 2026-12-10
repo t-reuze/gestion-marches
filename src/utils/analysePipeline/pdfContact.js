@@ -200,7 +200,77 @@ export function extractAllContactsFromText(text, lines = null) {
     seen.add(key);
     contacts.push(c);
   }
-  return contacts;
+  return affinerContacts(contacts, text);
+}
+
+const TLD_CONNUS = new Set(['com', 'fr', 'net', 'org', 'eu', 'de', 'io', 'ai', 'co', 'uk', 'ch', 'be', 'it', 'es', 'nl', 'se', 'fi', 'dk', 'no', 'at', 'pt', 'ie',
+  'us', 'ca', 'jp', 'cn', 'kr', 'in', 'lu', 'pl', 'cz', 'health', 'bio', 'tech', 'group', 'med', 'care', 'pro', 'info', 'biz', 'gouv', 'asso', 'paris']);
+const PAS_UN_PRENOM = /^(nom|prenom|prénom|fonction|referent|référent|ao|produit|contact|interlocuteur|telephone|téléphone|mail|email|madame|monsieur|mme|mr|m|societe|société|identite|identité|signataire|commercial|technique|directeur|directrice|responsable|ingenieur|ingénieur|chef|manager|president|président|pdg|ceo|et|de|du|la|le)$/i;
+
+/**
+ * Corrige deux défauts de lecture des fiches contacts :
+ *  - adresse coupée par un retour à la ligne dans une cellule (« a.b@societe.Development », « a.b@societe.c ») :
+ *    le domaine est repris d'une autre adresse complète de la même fiche ;
+ *  - prénom réduit à l'initiale tirée de l'adresse (« J MARTIN ») : le prénom entier est repris
+ *    du texte de la fiche quand il y figure à côté du nom.
+ */
+export function affinerContacts(contacts, text) {
+  const txt = String(text || '');
+  const domaines = new Map(); // « societe » → « societe.com »
+  for (const m of txt.matchAll(/@([A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*)\.([a-z]{2,})(?![A-Za-z])/g)) {
+    if (TLD_CONNUS.has(m[2])) domaines.set(m[1].toLowerCase(), m[1].toLowerCase() + '.' + m[2]);
+  }
+  const esc = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const estNom = v => /[A-Za-zÀ-ÿ]{2}/.test(String(v || ''));
+  const cap = v => v ? v[0].toUpperCase() + v.slice(1).toLowerCase() : '';
+  // Fiche contact Unicancer : « Nom & Prénom <deux mots> » désigne le signataire (premier contact de la fiche)
+  const sig = txt.match(/Nom\s*(?:&|et)\s*Pr[ée]nom\s*:?\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'\-]+)\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'\-]+)/);
+  return contacts.map((c0, rang) => {
+    const c = { ...c0 };
+    // Un « nom » d'un seul caractère (« & », une initiale) est un reste de l'en-tête du formulaire
+    if (!estNom(c.nom)) c.nom = '';
+    if (c.prenom && !/[A-Za-zÀ-ÿ]/.test(c.prenom)) c.prenom = '';
+    const local = String(c.mail || '').split('@')[0].toLowerCase();
+    const parts = local.split(/[._]/).filter(x => /^[a-zà-ÿ\-]+$/.test(x));
+    if (rang === 0 && sig && !c.nom) {
+      const [a, b] = [sig[1], sig[2]];
+      if (!PAS_UN_PRENOM.test(a) && !PAS_UN_PRENOM.test(b)) {
+        // Le nom est le mot en capitales, sinon celui que l'adresse place en second (prenom.nom@), sinon le premier
+        const aEstNom = a === a.toUpperCase() && b !== b.toUpperCase() ? true
+          : b === b.toUpperCase() && a !== a.toUpperCase() ? false
+          : parts.length === 2 ? parts[1].startsWith(a.toLowerCase().slice(0, 4)) : true;
+        c.nom = (aEstNom ? a : b).toUpperCase(); c.prenom = cap(aEstNom ? b : a);
+      }
+    }
+    // Adresse « prenom.nom@ » ou « p.nom@ » : de quoi compléter un nom ou un prénom manquant
+    if (parts.length === 2 && parts[1].length >= 2) {
+      if (!c.nom) c.nom = parts[1].toUpperCase();
+      if (!String(c.prenom || '').trim() && parts[0].length >= 2 && c.nom.toLowerCase() === parts[1]) c.prenom = cap(parts[0]);
+      else if (!String(c.prenom || '').trim() && parts[0].length === 1 && c.nom.toLowerCase() === parts[1]) c.prenom = parts[0].toUpperCase();
+    }
+    if (c.mail && c.mail.includes('@')) {
+      const [local, dom] = c.mail.split('@');
+      const parts = dom.split('.'); const tld = parts.pop() || '';
+      if (!TLD_CONNUS.has(tld)) {
+        const hote = (parts.length ? parts.join('.') : tld).toLowerCase();
+        if (domaines.has(hote)) c.mail = local + '@' + domaines.get(hote);
+      }
+    }
+    const nom = String(c.nom || '').trim();
+    if (nom.length >= 3 && String(c.prenom || '').trim().length <= 1) {
+      const initiale = String(c.prenom || '').trim().toLowerCase();
+      const mot = "([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'\\-]{2,})";
+      const rx = new RegExp(`(?:^|[^A-Za-zÀ-ÿ])${mot}\\s+${esc(nom)}(?![A-Za-zÀ-ÿ])|(?:^|[^A-Za-zÀ-ÿ])${esc(nom)}\\s+${mot}(?![A-Za-zÀ-ÿ])`, 'gi');
+      for (const m of txt.matchAll(rx)) {
+        const cand = m[1] || m[2];
+        if (!cand || PAS_UN_PRENOM.test(cand) || cand.toLowerCase() === nom.toLowerCase()) continue;
+        if (initiale && cand[0].toLowerCase() !== initiale) continue;
+        c.prenom = cand[0].toUpperCase() + cand.slice(1).toLowerCase();
+        break;
+      }
+    }
+    return c;
+  });
 }
 
 // Compat : renvoie le premier contact trouvé
@@ -227,6 +297,17 @@ export function extractContactFromText(text, lines = null, formValues = []) {
     };
   }
   return fromForm;
+}
+
+/** Texte brut d'un fichier PDF ou Word (objet File). */
+export async function extractTextFromFile(file) {
+  const buf = await file.arrayBuffer();
+  if (/\.pdf$/i.test(file.name)) return (await pdfExtract(buf)).text || '';
+  if (/\.docx$/i.test(file.name)) {
+    const mammoth = (await import('mammoth/mammoth.browser')).default;
+    return (await mammoth.extractRawText({ arrayBuffer: buf })).value || '';
+  }
+  throw new Error('Format non pris en charge : choisissez un fichier PDF ou Word (.docx).');
 }
 
 export async function extractAllContactsFromPdfFile(fileHandle) {
