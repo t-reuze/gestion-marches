@@ -1255,6 +1255,9 @@ export async function scanAnnuaire(rootHandle, config, onProgress = () => {}) {
     const isRse = /(?:^|[^a-z])(?:q?rse|csr)(?:[^a-z]|$)|durable|environn|developpement.durable/i.test(chemin);
     const isQt = /(?:^|[\s_\-])qtl?(?:[\s_\-.]|$)|question+aire.?tech|annexe.?1(?:[^0-9]|$)|cadre.(?:de.)?r[eé]ponse/i.test(lower)
       || (/question+aire/i.test(lower) && !isRse);
+    // Réponse technique hors modèle Unicancer : classeur dont le nom annonce une synthèse ou une réponse technique
+    const isQtHorsModele = !isQt && !isBpu && !isRse && /synth.{1,8}se.{0,4}technique|r[eé]ponse.{0,4}technique|offre.{0,4}technique|caract[eé]ristiques?.{0,4}techniques?|sp[eé]cifications?.{0,4}techniques?/i.test(lower);
+    if (isQtHorsModele) { const n0 = normSupName(supplierName); ensure(n0, supplierName); supInfo[n0].qtHorsModele ??= file.name; }
     if (!isBpu && !isChiffrage && !isQt && !isRse) return;
     return (async () => {
       const norm = normSupName(supplierName);
@@ -1689,8 +1692,11 @@ export async function scanAnnuaire(rootHandle, config, onProgress = () => {}) {
     row['Optim. Tarifaire'] = info.hasOptim
       ? (info.optimFilled ? 'x' : 'vide')
       : (raw['Optim. Tarifaire'] ? 'x' : 'non fourni');
-    row['QT (Annexe 1)'] = docVal(info.hasQT || raw['QT (Annexe 1)']);
-    row['QT'] = docVal(info.hasQT || raw['QT (Annexe 1)']);
+    // À défaut de questionnaire au modèle Unicancer, une réponse technique hors modèle compte comme fournie (et est signalée)
+    const qtHors = !info.hasQT && !raw['QT (Annexe 1)'] && info.qtHorsModele;
+    row['QT (Annexe 1)'] = docVal(info.hasQT || raw['QT (Annexe 1)'] || qtHors);
+    row['QT'] = docVal(info.hasQT || raw['QT (Annexe 1)'] || qtHors);
+    if (qtHors) row._qtHorsModele = info.qtHorsModele;
     row['BPU Chiffrage'] = docVal(info.hasChiffrage || raw['BPU Chiffrage']);
     row['Chiffrage'] = docVal(info.hasChiffrage || raw['BPU Chiffrage']);
     row['Questionnaire RSE'] = docVal(info.hasRse || raw['Questionnaire RSE']);

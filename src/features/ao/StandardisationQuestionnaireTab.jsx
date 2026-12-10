@@ -199,7 +199,8 @@ export default function StandardisationQuestionnaireTab({ dirHandle, marcheId, s
                         <td style={{ color: section.tableauLibre ? '#4b5563' : color, fontWeight: 600 }}>{section.tableauLibre ? '—' : `${ans}/${totalQ} (${pct}%)`}</td>
                         <td style={{ fontSize: 12 }}>
                           {section.tableauLibre && <span style={{ color: '#4b5563' }}>Tableau libre du candidat ({section.items.length} lignes), hors notation</span>}
-                          {!section.tableauLibre && section.mappingConfidence < 0.85 && <span style={{ color: '#b45309', fontWeight: 600 }} title="Ce classeur ne suit pas le modèle Unicancer : vérifiez la liste des questions avec « Inspecter ».">Classeur hors modèle — à vérifier</span>}
+                          {section.horsModele && <span style={{ color: '#b45309', fontWeight: 600 }} title="Le candidat n'a pas rempli le questionnaire Unicancer : sa réponse technique a été lue dans un autre classeur. Vérifiez-la avec « Inspecter ».">Réponse hors modèle Unicancer — à vérifier</span>}
+                          {!section.horsModele && !section.tableauLibre && section.mappingConfidence < 0.85 && <span style={{ color: '#b45309', fontWeight: 600 }} title="Ce classeur ne suit pas le modèle Unicancer : vérifiez la liste des questions avec « Inspecter ».">Classeur hors modèle — à vérifier</span>}
                         </td>
                         <td>
                           <button className="btn btn-sm" onClick={() => setOpenIdx(idx)}>Inspecter</button>

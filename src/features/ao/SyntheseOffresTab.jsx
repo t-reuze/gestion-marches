@@ -290,6 +290,8 @@ export default function SyntheseOffresTab({ annuaire, edits = {}, docLabels = []
       const pieces = suivies.map(l => {
         const p = { label: l, famille: familleDe(l), etat: etatDe(r[l]), valeur: r[l], niveau: niveau(l) };
         if (p.etat === 'ok' && (r._enComplement || []).includes(l)) p.complement = true;
+        // Réponse technique remise dans un autre format que le questionnaire Unicancer : prise en compte, à vérifier
+        if (r._qtHorsModele && /^QT\b/.test(l) && p.etat === 'ok') p.detail = `Réponse hors modèle Unicancer (« ${r._qtHorsModele} ») — à vérifier`;
         // Questionnaire présent mais peu ou pas rempli (moins de 80 % de réponses)
         const rq = remplissage[l]?.[compact(r['Nom fournisseur'])];
         if (rq && p.etat === 'ok') {
@@ -432,10 +434,8 @@ export default function SyntheseOffresTab({ annuaire, edits = {}, docLabels = []
       {/* Indicateurs cliquables */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12, marginBottom: 14 }}>
         <Indicateur label="Fournisseurs" valeur={fournisseurs.length} detail={`${nbOblig} pièces obligatoires`} accent="#6366f1" actif={filtre === 'tous'} onClick={() => setFiltre('tous')} />
-        <Indicateur label="Complétude moyenne" valeur={pct(tauxMoyen)} detail={<Barre taux={tauxMoyen} />} accent={couleurTaux(tauxMoyen)} />
         <Indicateur label="Dossiers complets" valeur={`${complets.length}/${fournisseurs.length}`} accent="#10b981" actif={filtre === 'complets'} onClick={() => basculer('complets')} />
         <Indicateur label="À relancer" valeur={aRelancer.length} detail={`${nbATraiter} pièce(s) à obtenir`} accent="#ef4444" actif={filtre === 'relancer'} onClick={() => basculer('relancer')} />
-        <Indicateur label="Prix incomplets" valeur={prixKo.length} detail="bordereau vide ou partiel" accent="#f59e0b" actif={filtre === 'prix'} onClick={() => basculer('prix')} />
         <Indicateur label="Sans contact" valeur={sansContact.length} accent="#9ca3af" actif={filtre === 'contact'} onClick={() => basculer('contact')} />
         {claudeDuDossier && nbEcarts > 0 && <Indicateur label="Doutes de Claude" valeur={nbEcarts} detail={`${avecEcarts.length} fournisseur(s) à arbitrer`} accent="#7c3aed" actif={filtre === 'ecarts'} onClick={() => basculer('ecarts')} />}
       </div>

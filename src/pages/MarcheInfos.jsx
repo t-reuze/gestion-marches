@@ -107,25 +107,13 @@ export default function MarcheInfos() {
 
         {/* Section Statut & Avancement */}
         <div className="info-section">
-          <div className="info-section-title">Statut & Avancement</div>
+          <div className="info-section-title">Statut du marché</div>
           <div className="info-grid">
             <div className="info-field">
               <label className="info-field-label">Statut</label>
               <select className="info-field-input" value={form.statut} onChange={e => setForm(f => ({ ...f, statut: e.target.value }))}>
                 {STATUTS.map(s => <option key={s} value={s}>{STATUT_LABELS[s]}</option>)}
               </select>
-            </div>
-            <div className="info-field">
-              <label className="info-field-label">Progression ({form.progression || 0}%)</label>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <input
-                  type="range" min="0" max="100" step="5"
-                  value={form.progression || 0}
-                  style={{ flex: 1, accentColor: 'var(--blue)' }}
-                  onChange={e => setForm(f => ({ ...f, progression: e.target.value }))}
-                />
-                <span style={{ fontWeight: 700, fontSize: 13, width: 38 }}>{form.progression || 0}%</span>
-              </div>
             </div>
           </div>
         </div>
@@ -141,9 +129,8 @@ export default function MarcheInfos() {
 
         {/* Section Finances & Dates */}
         <div className="info-section">
-          <div className="info-section-title">Finances & Calendrier</div>
+          <div className="info-section-title">Calendrier</div>
           <div className="info-grid">
-            {field('Budget estimé', 'budgetEstime', 'text', { placeholder: 'ex : 5 000 000 €' })}
             {field('Date limite de dépôt', 'dateLimiteDepot', 'date')}
             {field('Date d’attribution prévue', 'dateAttributionPrevue', 'date')}
           </div>

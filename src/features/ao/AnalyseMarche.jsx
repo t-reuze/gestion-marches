@@ -1524,7 +1524,7 @@ function AnnuaireTab({ annuaire, edits, setCell, config }) {
         <div style={{ overflowX: 'auto' }}>
           <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: 13 }}>
             <thead>
-              <tr style={{ background: 'linear-gradient(180deg, #f9fafb 0%, #f3f4f6 100%)' }}>
+              <tr lang="fr" style={{ background: '#111827' }}>
                 <th style={thStyle({ left: true, sticky: true })}>Fournisseur</th>
                 {visibleDocLabels.map(l => (
                   <th key={l} style={thStyle({ center: true })}>
@@ -1673,22 +1673,26 @@ function AnnuaireTab({ annuaire, edits, setCell, config }) {
 }
 
 function thStyle({ left, center, contact, sticky }) {
+  // En-tête sombre, une colonne bien délimitée par intitulé, texte qui passe à la ligne au lieu de déborder
   return {
-    padding: '10px 6px',
-    fontSize: 10.5,
-    lineHeight: 1.25,
-    maxWidth: 92,
+    padding: '10px 8px',
+    fontSize: 11.5,
+    lineHeight: 1.3,
+    minWidth: sticky ? 150 : 86,
+    maxWidth: 130,
     whiteSpace: 'normal',
-    fontWeight: 600,
-    color: contact ? '#9d174d' : '#6b7280',
+    overflowWrap: 'anywhere',
+    hyphens: 'auto',
+    verticalAlign: 'bottom',
+    fontWeight: 700,
+    color: '#fff',
     textAlign: left ? 'left' : center ? 'center' : 'left',
-    textTransform: 'uppercase',
-    letterSpacing: '0.04em',
-    borderBottom: '1px solid #e5e7eb',
-    background: contact ? '#fdf2f8' : undefined,
+    borderRight: '1px solid #374151',
+    borderBottom: '3px solid ' + (contact ? '#db2777' : '#f97316'),
+    background: contact ? '#4a044e' : '#111827',
     position: sticky ? 'sticky' : undefined,
     left: sticky ? 0 : undefined,
-    zIndex: sticky ? 1 : undefined,
+    zIndex: sticky ? 2 : undefined,
   };
 }
 

@@ -841,7 +841,17 @@ export async function processQuestionnaireFile(fileHandle, filename, docType, ma
 
     // 1. Questionnaire technique : lecture structurelle (colonne des questions, réponses à droite)
     if (docType === 'QT') {
-      const u = extractQtStructure(ws) || extractUnicancerQt(ws);
+      // D'abord le questionnaire à colonnes nommées (« Thème | Question | Réponse »), puis le modèle à rubriques colorées
+      let u = extractUnicancerQt(ws);
+      // Tableau à colonnes nommées : une colonne « Question » (ou « Exigence ») et une colonne « Réponse » distinctes
+      if (!u && headerRowIdx >= 0 && headers.some(h => /question|exigence|intitul/.test(String(h || ''))) && headers.some(h => /reponse/.test(String(h || '')))) {
+        const m = mapQuestionnaireHeaders(headers);
+        if (m.confidence > 0 && 'question' in m.mapping && 'reponse' in m.mapping) {
+          const r = applyQuestionnaireMapping(dataRows, m.mapping);
+          if (r.items.length) u = { items: r.items, stats: r.stats };
+        }
+      }
+      if (!u) u = extractQtStructure(ws);
       if (u) { items = u.items; stats = u.stats; confidence = 0.95; enTeteTableau = u.enTeteQ || ''; }
     }
     if (docType === 'RSE') {
@@ -943,6 +953,25 @@ export async function processQuestionnaireFolder(rootHandle, subdirName, docType
         sourceFile: name, docType, sections: {},
         meta: { overallConfidence: 0, error: String(e) },
       });
+    }
+  }
+  // Candidats sans questionnaire au modèle Unicancer : leur réponse technique remise sous une autre forme
+  // (« Synthèse technique », « Réponse technique »…) est lue au mieux et signalée « hors modèle ».
+  if (docType === 'QT') {
+    const avecModele = new Set(results.filter(r => Object.keys(r.sections || {}).length).map(r => (r.fournisseur || '').toLowerCase().trim()));
+    let autres = [];
+    try { autres = await listXlsxInSubdir(rootHandle, 'Autres'); } catch { /* aucun autre classeur */ }
+    for (const f of autres) {
+      const nom = f._originalName || f.name;
+      if (!/synth.{1,8}se.{0,4}technique|r[eé]ponse.{0,4}technique|offre.{0,4}technique|caract[eé]ristiques?.{0,4}techniques?|sp[eé]cifications?.{0,4}techniques?/i.test(nom)) continue;
+      if (avecModele.has(fournisseurFromFilename(f.name).toLowerCase().trim())) continue;
+      try {
+        const r = await processQuestionnaireFile(f.handle, f.name, docType, marcheId, { lotDossier: f._lotDossier ?? null });
+        if (!Object.keys(r.sections).length) continue;
+        r._nomOriginal = nom; r.horsModele = true;
+        for (const sec of Object.values(r.sections)) sec.horsModele = true;
+        results.push(r);
+      } catch { /* classeur illisible */ }
     }
   }
   if (docType === 'QT') elaguerTitres(results);

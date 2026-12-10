@@ -39,10 +39,19 @@ function parseExcel(wb, fileName) {
     };
   });
   const questions = [];
+  let currentTheme = '';
   for (let ri = 4; ri < raw.length; ri++) {
     const row = raw[ri];
     if (!row || !String(row[1] || '').trim()) break;
     const question = String(row[1]).trim();
+    const colA = String(row[0] || '').trim();
+    // Détection ligne « section » : pas de N° numérique + aucune réponse fournisseur → c'est une catégorie
+    const hasAnyResponse = vendorCols.some(ci => String(row[ci] || '').trim());
+    const isNumeric = /^\d+$/.test(colA);
+    if (!hasAnyResponse && !isNumeric) {
+      currentTheme = question.replace(/^[─—\-–\s]+|[─—\-–\s]+$/g, '').trim();
+      continue;
+    }
     const num = row[0] || (questions.length + 1);
     const methode = String(row[2] || '').trim();
     const answers = {}, notes = {}, comments = {};
@@ -52,7 +61,7 @@ function parseExcel(wb, fileName) {
       notes[v.name] = (rn !== '' && rn != null) ? (parseFloat(rn) || null) : null;
       comments[v.name] = '';
     });
-    questions.push({ num, question, methode, answers, notes, comments, skipped: {}, xlsxRowIdx: ri });
+    questions.push({ num, question, methode, theme: currentTheme, answers, notes, comments, skipped: {}, xlsxRowIdx: ri });
   }
   if (!questions.length) throw new Error('Aucune question trouvée (lignes 5+ colonne B)');
   return { fileName, sheetName, vendors, questions };
@@ -371,9 +380,15 @@ export default function Notation() {
   // Lots disponibles dans la session (depuis q.lotNum)
   const availableLots = Array.from(new Set(questions.map(q => q.lotNum).filter(n => n != null))).sort((a, b) => a - b);
   // Indices des questions visibles (filtre par lot sélectionné)
-  const visibleIdx = selectedLot == null
+  // La notation se fait lot par lot : par défaut le premier lot, jamais tous les lots mélangés
+  // (un marché de 13 lots compte plusieurs milliers de questions). « Tous » reste possible à la demande.
+  const lotActif = selectedLot === 'tous' ? null : (availableLots.includes(selectedLot) ? selectedLot : (availableLots.length > 1 ? availableLots[0] : null));
+  const visibleIdx = lotActif == null
     ? questions.map((_, i) => i)
-    : questions.map((q, i) => q.lotNum === selectedLot ? i : -1).filter(i => i >= 0);
+    : questions.map((q, i) => q.lotNum === lotActif ? i : -1).filter(i => i >= 0);
+  // Seules les offres positionnées sur le lot affiché apparaissent dans les bandeaux
+  const vendorsLot = lotActif == null ? vendors : vendors.filter(v => questions.some(qq => qq.lotNum === lotActif && !qq.skipped[v.name]));
+  const nbParLot = n => questions.filter(qq => qq.lotNum === n).length;
   const safeVisible = visibleIdx.length ? visibleIdx : questions.map((_, i) => i);
   const localPos = Math.max(0, Math.min(activeQ, safeVisible.length - 1));
   const qi = safeVisible[localPos];
@@ -389,7 +404,11 @@ export default function Notation() {
       sub="— Notation des offres"
       actions={
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{totalNoted}/{questions.length} critères notés</span>
+          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+            {lotActif != null
+              ? `Lot ${lotActif} : ${visibleIdx.filter(i => vendorsLot.every(v => questions[i].skipped[v.name] || (questions[i].notes[v.name] !== null && !isNaN(questions[i].notes[v.name])))).length}/${visibleIdx.length} critères notés`
+              : `${totalNoted}/${questions.length} critères notés`}
+          </span>
           <button className="btn btn-success btn-sm" onClick={doExport} disabled={exporting || !origBin.current}>
             &#x2B07; Exporter XLSX
           </button>
@@ -417,7 +436,7 @@ export default function Notation() {
         <WorkflowStepToggle marcheId={id} stepKey="notation" />
       </div>
       <div className="notation-summary-bar">
-        {vendors.map(v => {
+        {vendorsLot.map(v => {
           const a = avg(v);
           return (
             <div key={v.name} className="notation-vendor-chip">
@@ -440,37 +459,72 @@ export default function Notation() {
         <div className="fade-in">
           {availableLots.length > 0 && (
             <div style={{ display: 'flex', gap: 8, marginBottom: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 600 }}>Filtrer par lot :</span>
-              <button
-                className={'btn btn-sm ' + (selectedLot == null ? 'btn-primary' : 'btn-outline')}
-                onClick={() => { setSelectedLot(null); setActiveQ(0); }}
-              >Tous</button>
+              <span style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 600 }}>Lot à noter :</span>
               {availableLots.map(lot => (
                 <button
                   key={lot}
-                  className={'btn btn-sm ' + (selectedLot === lot ? 'btn-primary' : 'btn-outline')}
+                  className={'btn btn-sm ' + (lotActif === lot ? 'btn-primary' : 'btn-outline')}
                   onClick={() => { setSelectedLot(lot); setActiveQ(0); }}
-                >Lot {lot}</button>
+                  title={`${nbParLot(lot)} questions`}
+                >{lot ? `Lot ${lot}` : 'Sans lot'} <span style={{ opacity: .7, fontWeight: 500 }}>({nbParLot(lot)})</span></button>
               ))}
+              {availableLots.length > 1 && (
+                <button
+                  className={'btn btn-sm ' + (lotActif == null ? 'btn-primary' : 'btn-outline')}
+                  onClick={() => { setSelectedLot('tous'); setActiveQ(0); }}
+                  title="Tous les lots à la suite — déconseillé sur un marché à nombreux lots"
+                >Tous ({questions.length})</button>
+              )}
             </div>
           )}
           <div className="fq-nav-controls">
             <button className="btn btn-outline btn-sm" onClick={() => setActiveQ(p => Math.max(0, p-1))} disabled={localPos === 0}>&#x2190; Précédent</button>
             <div className="fq-progress">
               <div style={{ marginBottom: 6 }}>Question {localPos+1} / {safeVisible.length}</div>
-              <div className="fq-progress-dots">
-                {safeVisible.map((origIdx, i) => {
-                  const qq = questions[origIdx];
-                  const lotV = qq.lotVendors ? vendors.filter(v => qq.lotVendors.includes(v.name)) : vendors;
-                  const done = lotV.every(v => qq.skipped[v.name] || (qq.notes[v.name] !== null && !isNaN(qq.notes[v.name])));
-                  return (
-                    <div
-                      key={origIdx} className="fq-dot" onClick={() => setActiveQ(i)}
-                      style={{ background: i === localPos ? 'var(--blue)' : done ? 'var(--green)' : 'var(--border)', color: (i === localPos || done) ? '#fff' : 'var(--text-muted)' }}
-                      title={'Question ' + (i+1)}
-                    >{i+1}</div>
-                  );
-                })}
+              <div className="fq-progress-dots" style={{ display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'flex-start' }}>
+                {(() => {
+                  // Regroupe les indices visibles par theme/categorie
+                  const groups = [];
+                  safeVisible.forEach((origIdx, i) => {
+                    const t = (questions[origIdx].theme || 'Autres').trim() || 'Autres';
+                    const last = groups[groups.length - 1];
+                    if (last && last.theme === t) last.items.push({ origIdx, i });
+                    else groups.push({ theme: t, items: [{ origIdx, i }] });
+                  });
+                  return groups.map((g, gi) => {
+                    const groupDone = g.items.every(({ origIdx }) => {
+                      const qq = questions[origIdx];
+                      const lotV = qq.lotVendors ? vendors.filter(v => qq.lotVendors.includes(v.name)) : vendors;
+                      return lotV.every(v => qq.skipped[v.name] || (qq.notes[v.name] !== null && !isNaN(qq.notes[v.name])));
+                    });
+                    const groupHasActive = g.items.some(({ i }) => i === localPos);
+                    return (
+                      <div key={gi} style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '6px 8px 4px', border: '1px solid', borderColor: groupHasActive ? 'var(--blue)' : 'var(--border)', borderRadius: 8, background: groupHasActive ? 'rgba(59,130,246,.04)' : 'transparent' }}>
+                        <button
+                          onClick={() => setActiveQ(g.items[0].i)}
+                          title={'Aller à la première question de « ' + g.theme + ' »'}
+                          style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0, fontSize: 10, fontWeight: 700, letterSpacing: '.04em', textTransform: 'uppercase', color: groupDone ? 'var(--green)' : groupHasActive ? 'var(--blue)' : 'var(--text-muted)', textAlign: 'left', maxWidth: 280, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                        >
+                          {groupDone ? '✓ ' : ''}{g.theme} <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>({g.items.length})</span>
+                        </button>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                          {g.items.map(({ origIdx, i }) => {
+                            const qq = questions[origIdx];
+                            const lotV = qq.lotVendors ? vendors.filter(v => qq.lotVendors.includes(v.name)) : vendors;
+                            const done = lotV.every(v => qq.skipped[v.name] || (qq.notes[v.name] !== null && !isNaN(qq.notes[v.name])));
+                            return (
+                              <div
+                                key={origIdx} className="fq-dot" onClick={() => setActiveQ(i)}
+                                style={{ background: i === localPos ? 'var(--blue)' : done ? 'var(--green)' : 'var(--border)', color: (i === localPos || done) ? '#fff' : 'var(--text-muted)' }}
+                                title={g.theme + ' · Question ' + (i+1)}
+                              >{i+1}</div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
               </div>
             </div>
             <button className="btn btn-primary btn-sm" onClick={() => setActiveQ(p => Math.min(safeVisible.length-1, p+1))} disabled={localPos === safeVisible.length-1}>Suivant &#x2192;</button>
@@ -480,6 +534,11 @@ export default function Notation() {
             <div className="fq-header">
               <div className="fq-header-num">{q.num}</div>
               <div className="fq-header-text">
+                {q.theme && (
+                  <div style={{ display: 'inline-block', background: 'rgba(234,86,13,.1)', color: 'var(--orange, #ea560d)', fontSize: 10, fontWeight: 700, letterSpacing: '.06em', textTransform: 'uppercase', padding: '3px 9px', borderRadius: 999, marginBottom: 6, marginRight: 6 }}>
+                    {q.theme}
+                  </div>
+                )}
                 {q.lotLabel && (
                   <div style={{ display: 'inline-block', background: 'var(--blue)', color: '#fff', fontSize: 10, fontWeight: 700, padding: '2px 8px', borderRadius: 4, marginBottom: 4 }}>
                     {q.lotLabel}
@@ -555,7 +614,7 @@ export default function Notation() {
           <div className="fq-nav-controls" style={{ marginTop: 12 }}>
             <button className="btn btn-outline btn-sm" onClick={() => setActiveQ(p => Math.max(0, p-1))} disabled={localPos === 0}>&#x2190; Précédent</button>
             <div style={{ fontSize: 11 }}>
-              {vendors.map(v => {
+              {vendorsLot.map(v => {
                 const a = avg(v);
                 return (
                   <span key={v.name} style={{ margin: '0 6px', color: v.color, fontWeight: 700 }}>

@@ -59,7 +59,6 @@ export default function MarcheNavTabs() {
     { key: 'templates',             label: 'Templates',             path: '/marche/' + id + '/templates',             show: true },
     { key: 'contacts-fournisseurs', label: 'Contacts fournisseurs', path: '/marche/' + id + '/contacts-fournisseurs', show: true },
     { key: 'reponses',              label: 'Réponses fournisseurs', path: '/marche/' + id + '/reponses',              show: !!getSession(id) },
-    { key: 'reporting',             label: 'Reporting',             path: '/marche/' + id + '/reporting',             show: true },
     { key: 'interlocuteurs',        label: 'Interlocuteurs',        path: '/marche/' + id + '/interlocuteurs',        show: true },
     { key: 'infos',                 label: 'Informations',          path: '/marche/' + id + '/infos',                 show: true },
   ].filter(d => d.show);

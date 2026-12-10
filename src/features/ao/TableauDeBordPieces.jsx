@@ -116,6 +116,8 @@ export default function TableauDeBordPieces({ fournisseurs, lots, familles, onOu
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visibles, toutes, familles, famVisibles]);
 
+  // Hauteur des en-têtes verticaux : calculée sur l'intitulé le plus long, pour qu'aucun ne soit coupé
+  const hauteurEntete = Math.min(240, Math.max(110, Math.max(0, ...colonnes.flatMap(g => g.pieces.map(l => court(l).length))) * 7.2 + 24));
   const contacts = useMemo(() => fournisseurs.flatMap(f => (f.contacts?.length ? f.contacts : (f.contact?.mail || f.contact?.tel ? [f.contact] : []))
     .map(c => ({ ...c, fournisseur: f.nom }))), [fournisseurs]);
   const contactsVus = contacts.filter(c => (!fFourn || c.fournisseur === fFourn) && (!rechContact || [c.fournisseur, c.prenom, c.nom, c.fonction, c.mail].join(' ').toLowerCase().includes(rechContact.toLowerCase())));
@@ -252,8 +254,8 @@ export default function TableauDeBordPieces({ fournisseurs, lots, familles, onOu
                   <tr>
                     {colonnes.flatMap((g, gi) => g.pieces.map((l, li) => (
                       <th key={l} onClick={() => basc(setFPiece, l)} title={l + ' — cliquer pour filtrer sur cette pièce'}
-                        style={{ background: fPiece === l ? '#f97316' : (gi % 2 ? '#374151' : '#1f2937'), height: 132, verticalAlign: 'bottom', padding: '6px 0', cursor: 'pointer', minWidth: 32, borderLeft: li === 0 ? '3px solid #f97316' : '1px solid #4b5563' }}>
-                        <span style={{ display: 'inline-block', writingMode: 'vertical-rl', transform: 'rotate(180deg)', fontWeight: 600, fontSize: 11.5, color: '#fff', maxHeight: 120, overflow: 'hidden', whiteSpace: 'nowrap' }}>{court(l)}</span>
+                        style={{ background: fPiece === l ? '#f97316' : (gi % 2 ? '#374151' : '#1f2937'), height: hauteurEntete, verticalAlign: 'bottom', padding: '8px 0', cursor: 'pointer', minWidth: 32, borderLeft: li === 0 ? '3px solid #f97316' : '1px solid #4b5563' }}>
+                        <span style={{ display: 'inline-block', writingMode: 'vertical-rl', transform: 'rotate(180deg)', fontWeight: 600, fontSize: 11.5, color: '#fff', whiteSpace: 'nowrap' }}>{court(l)}</span>
                       </th>
                     )))}
                   </tr>

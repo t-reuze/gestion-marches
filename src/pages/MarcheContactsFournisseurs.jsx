@@ -23,14 +23,15 @@ export default function MarcheContactsFournisseurs() {
   // Extraire les contacts depuis l'annuaire
   const suppliers = useMemo(() => {
     return fournisseurs.map(row => {
-      const contacts = row._contacts || [];
+      // L'analyse des offres enregistre { nom, contacts } ; l'ancien format (ligne d'annuaire) reste accepté
+      const contacts = row.contacts || row._contacts || [];
       const mainContact = {
         prenom: row.PRENOM || '', nom: row.NOM || '',
         fonction: row.FONCTION || '', tel: row.TEL || '', mail: row.MAIL || '',
       };
       const allContacts = contacts.length ? contacts : (mainContact.mail || mainContact.tel ? [mainContact] : []);
       return {
-        name: row['Nom fournisseur'] || '',
+        name: row.nom || row['Nom fournisseur'] || '',
         contacts: allContacts,
         hasContact: allContacts.length > 0,
         lotPositionnes: row['Lots positionnés'] || '',

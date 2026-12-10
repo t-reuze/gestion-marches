@@ -18,6 +18,7 @@ export default function Reponses() {
   const marche = marches.find(m => m.id === id);
   const session = getSession(id);
   const [activeV, setActiveV] = useState(0);
+  const [lotChoisi, setLotChoisi] = useState(null); // null = premier lot du fournisseur ; 'tous' = tous ses lots
 
   if (!marche) return (
     <Layout title="Erreur">
@@ -39,6 +40,12 @@ export default function Reponses() {
 
   const { vendors, questions } = session;
   const v = vendors[activeV] || vendors[0];
+  // Un fournisseur ne répond qu'aux lots sur lesquels il est positionné : seules ses questions sont affichées
+  const sesQuestions = questions.filter(q => !q.skipped?.[v.name] || (q.answers?.[v.name] && q.answers[v.name] !== '—'));
+  const sesLots = [...new Set(sesQuestions.map(q => q.lotNum ?? 0))].sort((a, b) => a - b);
+  const lotActif = lotChoisi === 'tous' ? 'tous' : (sesLots.includes(lotChoisi) ? lotChoisi : sesLots[0]);
+  const questionsVues = lotActif === 'tous' ? sesQuestions : sesQuestions.filter(q => (q.lotNum ?? 0) === lotActif);
+  const nomLot = n => (n ? `Lot ${n}` : 'Sans numéro de lot');
 
   function avg(vendor) {
     const vals = questions
@@ -95,6 +102,25 @@ export default function Reponses() {
         </div>
       </div>
 
+      {/* Choix du lot : uniquement ceux sur lesquels ce fournisseur a répondu */}
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 14 }}>
+        <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-2)' }}>
+          {sesLots.length ? `${v.label.split('(')[0].trim()} a répondu sur ${sesLots.length} lot(s) :` : `Aucune réponse lue pour ${v.label.split('(')[0].trim()}.`}
+        </span>
+        {sesLots.map(n => (
+          <button key={n} onClick={() => setLotChoisi(n)} style={{ padding: '5px 12px', borderRadius: 999, fontFamily: 'inherit', fontSize: 13, fontWeight: 600, cursor: 'pointer',
+            border: '1px solid ' + (lotActif === n ? 'var(--orange)' : 'var(--border-strong)'), background: lotActif === n ? 'var(--orange)' : '#fff', color: lotActif === n ? '#fff' : 'var(--text-2)' }}>
+            {nomLot(n)} <span style={{ fontWeight: 500, opacity: .8 }}>({sesQuestions.filter(q => (q.lotNum ?? 0) === n).length})</span>
+          </button>
+        ))}
+        {sesLots.length > 1 && (
+          <button onClick={() => setLotChoisi('tous')} style={{ padding: '5px 12px', borderRadius: 999, fontFamily: 'inherit', fontSize: 13, fontWeight: 600, cursor: 'pointer',
+            border: '1px solid ' + (lotActif === 'tous' ? 'var(--orange)' : 'var(--border-strong)'), background: lotActif === 'tous' ? 'var(--orange)' : '#fff', color: lotActif === 'tous' ? '#fff' : 'var(--text-2)' }}>
+            Tous ses lots ({sesQuestions.length})
+          </button>
+        )}
+      </div>
+
       {/* Questions table */}
       <div className="card" style={{ marginTop: 16 }}>
         <div className="table-container" style={{ border: 'none' }}>
@@ -108,7 +134,7 @@ export default function Reponses() {
               </tr>
             </thead>
             <tbody>
-              {questions.map((q, i) => {
+              {questionsVues.map((q, i) => {
                 const ans = q.answers[v.name] || '—';
                 const note = q.notes[v.name];
                 const hasNote = note !== null && note !== undefined && !isNaN(note);

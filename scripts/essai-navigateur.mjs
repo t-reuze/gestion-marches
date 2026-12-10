@@ -137,6 +137,14 @@ try {
   etape(url.endsWith('/notation') && !/Aucun(e)? (fichier|question|session)/i.test(t.slice(0, 1500)), `La notation s'ouvre avec les questionnaires (${url})`);
   await capture('notation');
 
+  // Onglets du marché alimentés par l'analyse : réponses par fournisseur (choix du lot) et contacts
+  await js(`location.hash = '#/marche/${marche}/reponses'; return 1;`);
+  etape(await attendre(`/a répondu sur \\d+ lot/.test(document.body.innerText)`, 15, 'page Réponses fournisseurs'), 'Réponses fournisseurs : les lots du fournisseur sont proposés');
+  await capture('reponses-fournisseurs');
+  await js(`location.hash = '#/marche/${marche}/contacts-fournisseurs'; return 1;`);
+  etape(await attendre(`/@/.test(document.body.innerText) && /contact/i.test(document.body.innerText)`, 15, 'page Contacts fournisseurs'), 'Contacts fournisseurs : alimentés par l\'analyse des offres');
+  await capture('contacts-fournisseurs');
+
   // Étape 3 : publication aux centres, sur une fausse bibliothèque créée dans le navigateur (aucune copie lancée)
   await js(`location.hash = '#/marche/${marche}/analyse'; return 1;`);
   await attendre(`document.body.innerText.includes('Publier aux centres')`, 20, 'retour à la page d\'analyse');
