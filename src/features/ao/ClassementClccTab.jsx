@@ -99,7 +99,7 @@ export default function ClassementClccTab({ dirHandle, marche }) {
 
   const [famille, setFamille] = useState(saved.famille || FAMILLES.find(f => f.toLowerCase().replace('&', '').startsWith(String(marche?.secteur || '?').toLowerCase().replace(/[^a-z]/g, '').slice(0, 5))) || FAMILLES[0]);
   const [dossierMarche, setDossierMarche] = useState(saved.dossierMarche || [marche?.reference, marche?.nom].filter(Boolean).join('_'));
-  const [modele, setModele] = useState(MODELES[saved.modele] ? saved.modele : MODELE_DEFAUT);
+  const modele = MODELE_DEFAUT; // une seule structure : celle du SharePoint des centres
   const [lib, setLib] = useState(null);
   const [clccs, setClccs] = useState([]);
   const [choisis, setChoisis] = useState([]);
@@ -296,7 +296,7 @@ export default function ClassementClccTab({ dirHandle, marche }) {
         prendre le dossier de l'acheteur, ne garder que les pièces des titulaires, et les copier dans le dossier SharePoint de chaque centre.
         <ol style={{ margin: '8px 0 0 18px', padding: 0, lineHeight: 1.7 }}>
           <li><strong>Dossier de l'acheteur</strong> : celui sélectionné en haut de la page. Il n'est jamais modifié.</li>
-          <li><strong>Reclassement</strong> : cochez les fournisseurs retenus (titulaires). Chaque pièce est rangée sous Offre, Notification ou Avenants.</li>
+          <li><strong>Reclassement</strong> : cochez les fournisseurs retenus (titulaires). Chaque pièce est rangée dans le dossier du SharePoint qui lui correspond : Mandat, Note de cadrage, Contrats signés, Avenants ou Pièces de marché.</li>
           <li><strong>Publication</strong> : choisissez la bibliothèque SharePoint et les centres. Une simulation montre ce qui sera copié avant toute copie réelle.</li>
         </ol>
         <div style={{ marginTop: 8, color: 'var(--text-3)' }}>Tant que le marché n'est pas attribué, cette étape peut être ignorée.</div>
@@ -411,11 +411,9 @@ export default function ClassementClccTab({ dirHandle, marche }) {
         fait={!!lib && choisis.length > 0}
         resume={lib ? `${lib.name} — ${choisis.length} centre(s) sur ${clccs.length}` : ''}>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12, marginBottom: 12 }}>
-          <label style={{ fontSize: 12, color: 'var(--text-2)', gridColumn: '1 / -1' }}>Structure du dossier de marché
-            <select value={modele} onChange={e => setModele(e.target.value)} style={{ display: 'block', width: '100%', marginTop: 4, padding: '7px 8px', borderRadius: 6, border: '1px solid var(--border-strong)', fontSize: 13 }}>
-              {Object.entries(MODELES).map(([k, m]) => <option key={k} value={k}>{m.label}</option>)}
-            </select>
-          </label>
+          <div style={{ fontSize: 12.5, color: 'var(--text-2)', gridColumn: '1 / -1', background: 'var(--surface-subtle)', borderRadius: 8, padding: '8px 12px' }}>
+            Rangement chez chaque centre : <strong>Famille / Marché / 01 Mandat · 02 Note de cadrage &amp; Préconisations · 03 Contrats signés · 04 Avenants · Pièces de marché</strong>, la structure du SharePoint des CLCC. Si le marché existe déjà chez un centre, ses dossiers sont réutilisés sous leur nom actuel (« 03 CONTRATS-sign », « 1 - Mandat »…).
+          </div>
           <label style={{ fontSize: 12, color: 'var(--text-2)' }}>Famille
             <select value={famille} onChange={e => setFamille(e.target.value)} style={{ display: 'block', width: '100%', marginTop: 4, padding: '7px 8px', borderRadius: 6, border: '1px solid var(--border-strong)', fontSize: 13 }}>
               {FAMILLES.map(f => <option key={f}>{f}</option>)}
@@ -450,9 +448,7 @@ export default function ClassementClccTab({ dirHandle, marche }) {
               {position && (() => {
                 const rub = {}; clccs.forEach(c => (position.parCentre[c]?.rubriques || []).forEach(r => { rub[r] = (rub[r] || 0) + 1; }));
                 const top = Object.entries(rub).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([r]) => r);
-                const historique = top.some(r => /mandat|cadrage/i.test(r));
-                return top.length ? <div style={{ marginTop: 4 }}>Rangement déjà en place chez les centres : {top.join(' · ')}.
-                  {historique && modele !== 'historique' && <> <button className="btn btn-sm" style={{ marginLeft: 6 }} onClick={() => setModele('historique')}>Reprendre ce rangement</button></>}</div> : null;
+                return top.length ? <div style={{ marginTop: 4 }}>Rangement déjà en place chez les centres : {top.join(' · ')}.</div> : null;
               })()}
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 4, marginBottom: 12 }}>

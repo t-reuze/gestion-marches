@@ -114,8 +114,10 @@ try {
   etape(await attendre(`document.body.innerText.includes('Lu automatiquement')`, 180, 'lecture automatique terminée'), 'Prix et questionnaires lus automatiquement');
   await pause(800); await capture('comparer-prix');
   t = await texte();
+  etape(/comparaison des offres/i.test(t) && t.includes('moins-disant'), 'Onglet « Prix » : comparaison des offres avec classement');
+  if (await cliquer('Détail des prix article par article', 'summary')) { await pause(400); await capture('prix-detail'); }
   rapport.push('  bandeau : ' + (t.match(/Lu automatiquement[^\n]*(\n[^\n]*){0,4}/) || [''])[0].replace(/\n+/g, ' | ').slice(0, 220));
-  for (const [onglet, attendu] of [['Questionnaire technique', 'fournisseur(s) positionné'], ['Questionnaire RSE', 'fournisseur'], ['Chiffrage', 'hiffrage']]) {
+  for (const [onglet, attendu] of [['Questionnaire technique', 'fournisseur(s) positionné'], ['Questionnaire RSE', 'fournisseur']]) {
     const ok = await cliquer(onglet, '.tab'); await pause(600);
     etape(ok && (await texte()).includes(attendu), `Onglet « ${onglet} » affiché`);
   }

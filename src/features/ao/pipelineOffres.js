@@ -25,7 +25,6 @@ export async function lancerPipelineOffres({ dirHandle, marcheId, onEtape = () =
     ['bpu', 'Prix', m => processBpuFolder(dirHandle, marcheId, m)],
     ['qt', 'Questionnaire technique', m => processQuestionnaireFolder(dirHandle, 'QT', 'QT', marcheId, m)],
     ['rse', 'Questionnaire RSE', m => processQuestionnaireFolder(dirHandle, 'RSE', 'RSE', marcheId, m)],
-    ['chiffrage', 'Chiffrage', m => processChiffrageFolder(dirHandle, marcheId, m)],
   ];
   for (let i = 0; i < etapes.length; i++) {
     const [cle, libelle, fn] = etapes[i];
@@ -74,6 +73,88 @@ export function comparatifDepuisPrix(resultats) {
     };
   }
   return out;
+}
+
+const nombre = v => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+/** Prix net d'une ligne : prix remisé s'il est lu, sinon PU HT moins la remise, sinon PU HT. */
+export function prixNet(l) {
+  if (!l) return null;
+  const t = nombre(l.totalHT), p = nombre(l.puHT), r = nombre(l.remise);
+  if (t != null) return t;
+  if (p != null && r != null && r > 0 && r < 1) return Math.round(p * (1 - r) * 100) / 100;
+  return p;
+}
+
+/**
+ * Récapitulatif des prix lus, lot par lot.
+ * Pour chaque lot : les offres qui ont chiffré au moins une ligne, la liste des articles
+ * alignés entre offres (même référence + même désignation), et par offre :
+ * - nombre d'articles chiffrés ;
+ * - total sur les articles chiffrés par TOUTES les offres du lot (« panier commun »),
+ *   seule base de comparaison juste quand les offres ne chiffrent pas les mêmes lignes ;
+ * Pas de total prix × quantités : la colonne lue comme quantité est souvent un conditionnement.
+ */
+const SEUIL_COMMUNS = 3;
+export function synthesePrix(bpu = []) {
+  const lots = [...new Set(bpu.flatMap(r => Object.keys(r.lots || {})))].sort((a, b) => Number(a) - Number(b));
+  const out = [];
+  for (const lot of lots) {
+    const offres = bpu.filter(r => (r.lots?.[lot]?.lignes || []).some(l => prixNet(l) != null));
+    if (!offres.length) continue;
+    const articles = new Map();
+    for (const f of offres) { const vu = new Map(); for (const l of f.lots[lot].lignes || []) {
+      const net = prixNet(l);
+      if (net == null && !l.mention) continue;
+      // Alignement sur la désignation : chaque candidat met souvent sa propre référence devant la même ligne
+      // du modèle. Une désignation répétée est alignée par rang d'apparition (1re, 2e…).
+      const base = cle(l.designation) || cle(l.ref);
+      const nieme = (vu.get(base) || 0) + 1; vu.set(base, nieme);
+      const k = base + '#' + nieme;
+      if (!articles.has(k)) articles.set(k, { cle: k, ref: l.ref || '', designation: String(l.designation || '').trim(), unite: l.unite || '', par: {} });
+      const a = articles.get(k);
+      // Une même ligne présente deux fois chez un candidat : on garde la première chiffrée
+      if (a.par[f.fournisseur]?.net == null) a.par[f.fournisseur] = { net, pu: nombre(l.puHT), remise: nombre(l.remise), quantite: nombre(l.quantite), mention: l.mention || '' };
+    } }
+    const noms = offres.map(f => f.fournisseur);
+    const liste = [...articles.values()];
+    for (const a of liste) {
+      const prix = noms.map(n => a.par[n]?.net).filter(v => v != null);
+      a.min = prix.length > 1 ? Math.min(...prix) : null;
+      a.nbPrix = prix.length;
+    }
+    const communs = liste.filter(a => a.nbPrix === noms.length);
+    // Classement seulement sur une base commune suffisante : au moins 3 articles chiffrés par toutes
+    // les offres, pour un total non nul. En deçà, un total sur 1 ou 2 lignes serait trompeur.
+    const classable = noms.length > 1 && communs.length >= SEUIL_COMMUNS && communs.some(a => noms.some(n => a.par[n].net > 0));
+    const synth = offres.map(f => {
+      const n = f.fournisseur;
+      const chiffres = liste.filter(a => a.par[n]?.net != null);
+      return {
+        fournisseur: n,
+        fournisseurBase: f.fournisseurBase || n,
+        variante: f.variante || '',
+        fichier: f.sourceFile || '',
+        articles: chiffres.length,
+        mentions: liste.filter(a => a.par[n] && a.par[n].net == null && a.par[n].mention).length,
+        panier: classable ? communs.reduce((s, a) => s + a.par[n].net, 0) : null,
+        moinsCher: liste.filter(a => a.min != null && a.par[n]?.net === a.min).length,
+      };
+    });
+    const refPanier = Math.min(...synth.map(s => s.panier).filter(v => v != null));
+    for (const s of synth) s.ecart = s.panier != null && Number.isFinite(refPanier) && refPanier > 0 ? (s.panier - refPanier) / refPanier : null;
+    synth.sort((a, b) => (a.panier ?? Infinity) - (b.panier ?? Infinity) || b.articles - a.articles);
+    out.push({ lot: Number(lot) || 0, lots: [Number(lot) || 0], offres: synth, articles: liste, communs: communs.length, classable });
+  }
+  // Un même bordereau qui couvre plusieurs lots (« Lots 13-14-15 ») est lu une fois par lot :
+  // les lots identiques (mêmes offres, mêmes prix) sont regroupés en une seule entrée.
+  const signature = L => L.offres.map(o => o.fournisseur + ':' + o.articles).sort().join('|') + '#' + L.articles.map(a => a.cle + '=' + Object.values(a.par).map(x => x.net).join(',')).join(';');
+  const groupes = [];
+  for (const L of out) {
+    const g = groupes.find(x => x.sig === signature(L));
+    if (g) g.L.lots.push(L.lot); else groupes.push({ sig: signature(L), L });
+  }
+  for (const { L } of groupes) L.libelle = L.lots[0] ? (L.lots.length > 1 ? 'Lots ' : 'Lot ') + L.lots.join(', ') : 'Sans lot';
+  return groupes.map(g => g.L);
 }
 
 // ── Exports Excel ─────────────────────────────────────────────────────────────

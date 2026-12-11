@@ -17,7 +17,7 @@
  *   --source <dossier>      dossier des offres classé par l'acheteur (obligatoire)
  *   --marche <nom>          dossier du marché dans le SharePoint, code en tête (obligatoire)
  *   --famille <nom>         Investissements (défaut) | Logistique | R&D
- *   --modele <nom>          harmonise (défaut : Offre / Notification / Avenants) | historique
+ *   (structure : celle du SharePoint des centres, 01 Mandat … Pièces de marché)
  *   --titulaires <a,b,c>    fournisseurs retenus ; seuls eux sont diffusés
  *   --claude                fait classer par `claude -p` les fichiers non reconnus
  *   --lib <dossier>         bibliothèque « Marchés attribués » synchronisée
@@ -73,7 +73,7 @@ if (!args.source || !args.marche) {
   process.exit(1);
 }
 const famille = args.famille || FAMILLES[0];
-const modele = args.modele || MODELE_DEFAUT;
+const modele = MODELE_DEFAUT;
 if (!MODELES[modele]) { console.error(`Modèle inconnu : ${modele} (choix : ${Object.keys(MODELES).join(', ')})`); process.exit(1); }
 const source = path.resolve(args.source);
 

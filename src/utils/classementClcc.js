@@ -43,9 +43,9 @@ export const codePrefix = s => {
 export const FAMILLES = ['Investissements', 'Logistique', 'R&D'];
 
 export const RUBRIQUES = [
-  { id: 'pieces',       label: 'Offre — pièces remises par le fournisseur',           parFournisseur: true },
+  { id: 'pieces',       label: 'Pièces de marché — offre remise par le fournisseur',           parFournisseur: true },
   { id: 'contrats',     label: 'Contrats signés',                                     parFournisseur: true },
-  { id: 'notification', label: 'Notification — courrier, mail, preuve de signature',  parFournisseur: true, communPossible: true },
+  { id: 'notification', label: 'Notification — courrier, mail, preuve de signature (rangée dans Contrats signés)',  parFournisseur: true, communPossible: true },
   { id: 'avenants',     label: 'Avenants & offres promo',                             parFournisseur: true },
   { id: 'mandat',       label: 'Mandat' },
   { id: 'cadrage',      label: 'Note de cadrage & préconisations' },
@@ -53,23 +53,14 @@ export const RUBRIQUES = [
 ];
 
 /**
- * Structure du dossier de marché dans le SharePoint.
- * - harmonise  : structure cible commune à tous les marchés (offre, notification, avenants)
- * - historique : dossiers relevés sur les marchés déjà publiés
- * Une rubrique absente d'un modèle n'est pas diffusée (« hors structure »).
+ * Structure du dossier de marché dans le SharePoint des centres : une seule, celle relevée
+ * sur les marchés déjà publiés (01 Mandat, 02 Note de cadrage, 03 Contrats signés, 04 Avenants,
+ * Pièces de marché). Un dossier déjà présent chez un centre est réutilisé sous son propre nom
+ * (« 03 CONTRATS-sign », « 1 - Mandat »…) grâce au mot-clé ; sinon il est créé sous le nom ci-dessous.
  */
 export const MODELES = {
-  harmonise: {
-    label: 'Offre / Notification / Avenants (structure harmonisée)',
-    dossiers: {
-      pieces:       { dossier: 'Offre',        motCle: /^offres?$/ },
-      contrats:     { dossier: 'Notification', motCle: /notification/ },
-      notification: { dossier: 'Notification', motCle: /notification/ },
-      avenants:     { dossier: 'Avenants',     motCle: /avenant/ },
-    },
-  },
-  historique: {
-    label: 'Mandat / Note de cadrage / Contrats signés / Avenants / Pièces de marché (marchés déjà publiés)',
+  sharepoint: {
+    label: 'Mandat / Note de cadrage / Contrats signés / Avenants / Pièces de marché',
     dossiers: {
       mandat:       { dossier: '01 Mandat',                           motCle: /\bmandat/ },
       cadrage:      { dossier: '02 Note de cadrage & Préconisations', motCle: /cadrage/ },
@@ -80,7 +71,7 @@ export const MODELES = {
     },
   },
 };
-export const MODELE_DEFAUT = 'harmonise';
+export const MODELE_DEFAUT = 'sharepoint';
 
 /** Le dossier « Centrale d'achats » du serveur est en lecture seule : jamais une destination. */
 export const estProtege = chemin => /centrale d ?achats?/.test(norm(chemin));
@@ -363,7 +354,7 @@ export async function executePlan({ adapter, libRoot, clccs, famille, marche, pl
       const dossiers = l.dest.slice(0, -1);
       for (let i = 0; i < dossiers.length && !bloque; i++) {
         const mode = i === 0 ? 'rubrique' : (i === 1 && rubriqueById(l.rubrique).parFournisseur && l.fournisseur ? 'fournisseur' : 'famille');
-        cur = await descend(cur, dossiers[i], mode, i === 0 ? MODELES[modele]?.dossiers[l.rubrique]?.motCle : undefined);
+        cur = await descend(cur, dossiers[i], mode, i === 0 ? (MODELES[modele] || MODELES[MODELE_DEFAUT]).dossiers[l.rubrique]?.motCle : undefined);
         if (!cur.dir && !cur.virtuel) bloque = cur;
       }
       const destination = (bloque ? bloque.path : cur.path).split('/').slice(1).join('/') + (bloque ? '' : '/' + l.destName);

@@ -14,6 +14,7 @@ const __bpuCache = new Map();
 /** Dépose dans l'onglet les résultats de la lecture automatique (voir pipelineOffres.js). */
 export function primeBpuCache(marcheId, results, qtResults = []) { __bpuCache.set(marcheId, { results, qtResults }); }
 import { useNotation } from '../../context/NotationContext';
+import ComparatifPrix from './ComparatifPrix.jsx';
 import { processQuestionnaireFolder } from '../../utils/analysePipeline/index.js';
 import {
   processBpuFolder,
@@ -210,17 +211,20 @@ export default function StandardisationBpuTab({ dirHandle, marcheId, lectureEnCo
           ? <span role="status" style={{ color: '#7c2d12', background: '#fff7ed', border: '1px solid #fdba74', borderRadius: 8, padding: '4px 10px', fontWeight: 600 }}>Lecture des bordereaux… {progress}</span>
           : lectureEnCours ? <span style={{ color: '#7c2d12', fontWeight: 600 }}>Lecture automatique en cours : les prix s'afficheront ici dès qu'elle sera terminée.</span>
           : results.length > 0
-            ? <span>{results.length} fournisseur(s) lus automatiquement. « Inspecter » permet de corriger la correspondance des colonnes d'un bordereau.</span>
+            ? <span>{results.length} bordereau(x) lu(s) automatiquement. Choisissez un lot pour comparer les offres.</span>
             : <span>{dirHandle ? 'Aucun bordereau de prix lu pour ce dossier.' : 'Sélectionnez le dossier des offres : les prix sont lus automatiquement.'}</span>}
         <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={run} disabled={running || !dirHandle || lectureEnCours}>Relire les bordereaux</button>
       </div>
       {error && <div style={{ color: '#dc2626', fontSize: 13, marginBottom: 12 }}>{error}</div>}
 
-      {results.length > 0 && (
-        <PositioningMatrix results={results} />
-      )}
+      {results.length > 0 && <ComparatifPrix resultats={results} />}
 
       {results.length > 0 && (
+        <details>
+          <summary style={{ cursor: 'pointer', fontSize: 13.5, fontWeight: 600, color: 'var(--text-2)', margin: '4px 0 10px' }}>
+            Contrôle de la lecture des bordereaux : positionnement par lot, lignes lues, correction des colonnes
+          </summary>
+          <PositioningMatrix results={results} />
         <div className="card" style={{ marginTop: 16 }}>
           <div className="card-body">
             <table className="table">
@@ -281,6 +285,7 @@ export default function StandardisationBpuTab({ dirHandle, marcheId, lectureEnCo
             </table>
           </div>
         </div>
+        </details>
       )}
 
       {openIdx !== null && results[openIdx] && (

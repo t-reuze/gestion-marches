@@ -1953,7 +1953,7 @@ export default function AnalyseMarche() {
   async function demarrerPipeline(handle) {
     if (!handle || pipeEnCours.current) return;
     pipeEnCours.current = true;
-    setPipe(p => ({ ...p, etat: 'encours', message: { n: 1, total: 4, libelle: 'Prix', detail: 'recherche des fichiers…' } }));
+    setPipe(p => ({ ...p, etat: 'encours', message: { n: 1, total: 3, libelle: 'Prix', detail: 'recherche des fichiers…' } }));
     try {
       const res = await lancerPipelineOffres({ dirHandle: handle, marcheId: id, onEtape: suivre(m => setPipe(p => ({ ...p, message: m }))) });
       if (annulation.current) { annulation.current = false; pipeEnCours.current = false; setPipe(p => ({ ...p, etat: 'attente', message: '' })); return; }
@@ -1961,14 +1961,6 @@ export default function AnalyseMarche() {
       primeQuestionnaireCache(id, 'QT', res.qt);
       primeQuestionnaireCache(id, 'RSE', res.rse);
       preparerNotation(res);
-      // Chiffrage : annexes déjà standardisées si elles existent, sinon lecture directe du dossier brut
-      try {
-        let chif = {};
-        try { chif = await compileChiffrage(handle, config); } catch { /* pas de dossier « Standardisés / Chiffrage » */ }
-        if (!Object.keys(chif || {}).length) chif = comparatifDepuisPrix(res.chiffrage || []);
-        setChiffrageData(chif);
-        setChiffrageMsg(Object.keys(chif).length ? '' : "Ce dossier ne contient pas d'annexe de chiffrage : aucun classeur nommé « chiffrage », « simulation » ou « mission type ». Ce n'est pas une erreur : tous les marchés n'en demandent pas. Les prix unitaires sont dans l'onglet « Prix ».");
-      } catch { /* le chiffrage est facultatif */ }
       setPipe(p => ({ etat: 'fini', message: '', res, version: p.version + 1 }));
     } catch (e) {
       setPipe(p => ({ ...p, etat: 'erreur', message: String(e?.message || e) }));
@@ -2166,10 +2158,9 @@ export default function AnalyseMarche() {
     { id: 'diffuser', n: 3, label: 'Publier aux centres',  desc: 'Après attribution : copier les pièces du marché dans le SharePoint de chaque centre', defaut: '__classement__' },
   ];
   const COMPARAISONS = [
-    { id: '__bpu_std__',   label: 'Prix',                    desc: 'Bordereaux de prix unitaires (BPU) : les prix de tous les candidats, article par article, dans un même tableau.' },
+    { id: '__bpu_std__',   label: 'Prix',                    desc: 'Bordereaux de prix (BPU) : pour chaque lot, le classement des offres sur les articles chiffrés par toutes, puis le détail des prix article par article.' },
     { id: '__qt_std__',    label: 'Questionnaire technique', desc: 'Questionnaire technique (QT, annexe au CCTP) : les réponses des candidats, question par question.' },
     { id: '__rse_std__',   label: 'Questionnaire RSE',       desc: 'Questionnaire de responsabilité sociale et environnementale : les réponses des candidats côte à côte.' },
-    { id: '__chiffrage__', label: 'Chiffrage',               desc: 'Annexe de chiffrage (simulation ou mission type chiffrée par les candidats) : les montants côte à côte.' },
   ];
   // Onglets issus d'une grille d'analyse Excel importée
   if (analysisData) {
@@ -2346,18 +2337,6 @@ export default function AnalyseMarche() {
 
       {activeTab === "__classement__" && (
         <ClassementClccTab dirHandle={dirHandle} marche={marche || { id }} />
-      )}
-
-      {activeTab === "__chiffrage__" && (
-        <div className="fade-in">
-          <div className="card" style={{ marginBottom:16 }}>
-            <div className="card-body" style={{ display:"flex", gap:12, alignItems:"center" }}>
-<span style={{ fontSize: 13, color: 'var(--text-3)' }}>{pipe.etat === 'encours' ? 'Lecture des annexes de chiffrage…' : Object.keys(chiffrageData || {}).length ? 'Annexes de chiffrage lues automatiquement, une colonne par candidat.' : (dirHandle ? '' : 'Sélectionnez le dossier des offres : le chiffrage est lu automatiquement.')}</span>
-              {chiffrageMsg && <span style={{ fontSize: 13, color: 'var(--amber-text)' }}>{chiffrageMsg}</span>}
-            </div>
-          </div>
-          <ComparatifTab data={chiffrageData} title="Chiffrage" emptyMsg="Aucune donn\u00e9e Chiffrage" />
-        </div>
       )}
 
       {activeTab === "__overview__" && mergedData && <OverviewTab data={mergedData} />}
