@@ -24,6 +24,9 @@ function classifyFileName(name) {
   // Ordre important : les catégories thématiques (RSE, QT, Contacts, Chiffrage)
   // l'emportent sur "BPU/Annexe 5" car certains fichiers RSE/QT contiennent
   // aussi "Annexe 5" dans leur nom (ex: "Annexe 5 - Questionnaire DD").
+  // Un nom qui dit « BPU » ou « bordereau » l'emporte sur le numéro d'annexe (l'annexe 4 est la fiche
+  // contacts dans certains marchés, le bordereau de prix dans d'autres)
+  if (/(?:^|[\s_\-])bpu(?:[\s_\-.]|$)|bordereau|borderau/i.test(l) && !/questionnaire|contact|rse|durable/i.test(l)) return 'BPU';
   if (/contact|annexe.?4|interlocuteur|coordonn|referent|correspondant/i.test(l)) return 'Contacts';
   if (/rse|developpement.?durable|d[eé]veloppement.?durable|durable|environn/i.test(l)) return 'RSE';
   // « Annexe 1 » seulement : « Annexe 11 », « Annexe 17 », « Annexe 18 » sont d'autres pièces
@@ -32,7 +35,7 @@ function classifyFileName(name) {
   // (sauf le questionnaire de sécurité informatique « A2 / AFIB », qui est une autre annexe)
   if (/questionnaire/i.test(l) && !/rse|durable|environn|afib|s[ée]curit|cyber/i.test(l)) return 'QT';
   if (/chiffrage|annexe.?3|mission.?type|simulation/i.test(l)) return 'Chiffrage';
-  if (/bpu|annexe.?5|bordereau/i.test(l)) return 'BPU';
+  if (/bpu|annexe.?5|bordereau|borderau/i.test(l)) return 'BPU';
   if (/dc1|dc2|kbis|rib|attestation|urssaf|ccap|cctp|attri|engagement|delegation|signe/i.test(l)) return 'Candidature';
   return 'Autres';
 }
@@ -80,7 +83,7 @@ async function listXlsxInSubdir(rootHandle, subdirName) {
   if (target) {
     const out = [];
     for await (const [name, handle] of target.entries()) {
-      if (handle.kind === 'file' && /\.xlsx$/i.test(name) && !name.startsWith('~')) {
+      if (handle.kind === 'file' && /\.(?:xlsx|xlsm|xls)$/i.test(name) && !name.startsWith('~')) {
         out.push({ name, handle });
       }
     }
@@ -104,7 +107,7 @@ async function listXlsxInSubdir(rootHandle, subdirName) {
         const ml = name.match(/^\s*lots?[\s_\-]*(?:n[°o]\s*)?(\d{1,2})(?!\d)/i);
         await walk(handle, depth + 1, nextSup, ml ? parseInt(ml[1], 10) : lotDossier);
       } else if (handle.kind === 'file') {
-        if (!/\.xlsx$/i.test(name) || name.startsWith('~')) continue;
+        if (!/\.(?:xlsx|xlsm|xls)$/i.test(name) || name.startsWith('~')) continue;
         const cat = classifyFileName(name);
         if (!cat) continue;
         if (norm(cat) !== wanted) continue;
@@ -129,7 +132,7 @@ export function etiquetteVariante(nom) {
   const n = String(nom || '').replace(/\.xlsx?$/i, '');
   let m;
   if ((m = n.match(/variante?s?[\s_\-]*(\d+)/i))) return 'Variante ' + parseInt(m[1], 10);
-  if ((m = n.match(/(?:^|[\s_\-])v(?:ar)?[\s_\-]?(\d)(?=[\s_\-.)]|$)/i))) return 'Variante ' + m[1];
+  if ((m = n.match(/(?:^|[\s_\-])v(?:ar)?[\s_\-]?([1-9])(?![.,]\d)(?=[\s_\-.)]|$)/i))) return 'Variante ' + m[1];
   if (/variant/i.test(n)) return 'Variante';
   if ((m = n.match(/(?:^|[\s_\-])opt(?:ion)?[\s_\-]*([A-Za-z0-9]{2,})/i))) return 'Option ' + m[1];
   if (/(?:^|[\s_\-(])base(?=[\s_\-.)]|$)/i.test(n)) return 'Base';
@@ -203,10 +206,11 @@ function repartirVariantes(resultats, blocsDe, poser, poids, vide) {
 function detectLotSheets(wb) {
   const lots = new Map();
   for (const sn of wb.SheetNames) {
-    const m = normStr(sn).match(/lot\s*(\d+)/);
+    // « Lot 2 », mais aussi une feuille commune à plusieurs lots : « Lots13-14-15_Base »
+    const m = normStr(sn).match(/lots?\s*(\d{1,2}(?:\s*[\s,&\-]\s*\d{1,2}(?!\d))*)/);
     // Plusieurs feuilles pour un même lot (« Lot 2 - TJM », « Lot 2 - Cas d'usage ») : on garde la première,
     // qui porte la grille de prix unitaires.
-    if (m && !lots.has(parseInt(m[1], 10))) lots.set(parseInt(m[1], 10), sn);
+    if (m) for (const x of m[1].match(/\d+/g)) if (!lots.has(parseInt(x, 10))) lots.set(parseInt(x, 10), sn);
   }
   return lots;
 }
@@ -888,6 +892,8 @@ export async function processQuestionnaireFile(fileHandle, filename, docType, ma
         if (/^lot\s*\d+\s*:/i.test(q) && !rp) return false;
         if (/^le candidat (?:rajoute|duplique|peut ajouter|se conforme|joint|renseigne|compl[èe]te)/i.test(q)) return false;
         if (/^(?:n° ?lot|d[ée]signation de l'offre)\s*:?$/i.test(q)) return false;
+        // Bloc de signature en bas de feuille : « Fait à Courbevoie, le 05/03/2025 », « Signature et cachet »
+        if (/^fait\s+(?:a|à)\s.{0,60}\ble\b/i.test(q) || /^(?:signature|cachet)(?:\s|$|\s*(?:et|du|de))/i.test(q)) return false;
         return true;
       });
       if (items.length !== avant) {

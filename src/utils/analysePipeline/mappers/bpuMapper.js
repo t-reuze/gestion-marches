@@ -40,6 +40,8 @@ export const BPU_ALIASES = {
     // Grilles de taux journaliers (prestations intellectuelles)
     'tjm', 'tjm ht', 'tjm lisse', 'taux journalier', 'taux journalier moyen', 'prix journalier',
     'daily rate', 'unit price', 'prix unitaire eur ht',
+    // Bordereaux de formation : « Coût HT Tarif en € » (coût à l'apprenant)
+    'cout ht', 'cout ht tarif', 'cout ht tarif en eur', 'cout unitaire ht', 'cout unitaire',
   ],
   remise: [
     'remise', '% remise', 'taux remise', 'pct remise', 'pourcentage remise',
@@ -52,6 +54,7 @@ export const BPU_ALIASES = {
     'total general', 'cout total', 'total prix',
     'prix ht/jour remise', 'prix remise', 'prix ht remise',
     'prix ht/heure remise', 'tarif remise', 'puht remise', 'pu ht remise',
+    'cout ht remise', 'cout ht remise en eur', 'cout remise ht',
   ],
 };
 
@@ -177,8 +180,13 @@ export function applyBpuMapping(dataRows, mapping) {
   const lignes = [];
   let filled = 0, partial = 0, empty = 0;
 
+  const colsPrix = new Set(['puHT', 'remise', 'totalHT', 'quantite'].filter(k => k in mapping).map(k => mapping[k]));
+  const RX_ENTETE = /prix|co[uû]t|tarif|montant|remise|\btva\b|r[ée]f[ée]rence|d[ée]signation|quantit|\bht\b|\bttc\b/i;
   for (const row of dataRows) {
     if (!row || !Array.isArray(row) || row.every(isEmpty)) continue;
+    // En-tête de tableau répété plus bas dans la feuille (« Coût HT | Taux de remise | TVA… ») : pas une ligne
+    // (au moins trois intitulés courts ; « 586,44 + surcoût DROM-COM » est un prix, pas un intitulé)
+    if (row.filter(v => typeof v === 'string' && v.length <= 60 && !/^\s*\d/.test(v) && RX_ENTETE.test(v)).length >= 3) continue;
 
     const ligne = {
       ref: 'ref' in mapping && !isEmpty(row[mapping.ref]) ? row[mapping.ref] : '',
@@ -195,6 +203,12 @@ export function applyBpuMapping(dataRows, mapping) {
     const enLettres = ['puHT', 'totalHT'].map(k => (k in mapping ? String(row[mapping[k]] ?? '') : '')).find(t => /inclus|offert|gratuit|sans surco[uû]t|compris|non disponible|sur devis|voir ci|sans objet|n[ée]ant|non concern|non applicable/i.test(t));
     if (enLettres) ligne.mention = /inclus|offert|gratuit|compris|sans surco/i.test(enLettres) ? 'inclus' : enLettres.trim().slice(0, 40).toLowerCase();
 
+    // Désignation absente ou réduite à un numéro d'article (« 7.2.1.1 ») : on prend le premier libellé
+    // de la ligne hors colonnes de prix (ex. lignes « Coût total » où seule la 1re colonne nomme le profil)
+    if (!String(ligne.designation).trim() || /^[\d.\s]+$/.test(String(ligne.designation))) {
+      const lib = row.find((v, i) => !colsPrix.has(i) && typeof v === 'string' && v.trim().length >= 3 && !/^[\d.\s]+$/.test(v));
+      if (lib) ligne.designation = lib.trim();
+    }
     const hasDesignation = typeof ligne.designation === 'string' && ligne.designation.trim();
     // Une ligne est chiffrée si elle porte un prix unitaire, un prix remisé (certains candidats ne
     // remplissent que celui-ci), une remise, ou la mention « inclus »

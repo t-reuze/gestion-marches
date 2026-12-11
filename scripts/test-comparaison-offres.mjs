@@ -2,7 +2,7 @@
 // Exécute hors navigateur l'étape « Comparer les offres » : prix (BPU), questionnaire technique, questionnaire RSE.
 import fs from 'node:fs/promises'; import path from 'node:path'; import os from 'node:os'; import { build } from 'esbuild'; import { pathToFileURL } from 'node:url';
 const repo = process.cwd(); const out = path.join(os.tmpdir(), 'prism-pipe.mjs');
-await build({ stdin: { contents: "export * from './src/utils/analysePipeline/index.js';", resolveDir: repo, loader: 'js' }, bundle: true, platform: 'node', format: 'esm', outfile: out, logLevel: 'silent',
+await build({ stdin: { contents: "export * from './src/utils/analysePipeline/index.js'; export { arborescenceNormalisee } from './src/utils/normaliserOffres.js';", resolveDir: repo, loader: 'js' }, bundle: true, platform: 'node', format: 'esm', outfile: out, logLevel: 'silent',
   banner: { js: "import { createRequire as __cr } from 'module'; const require = __cr(import.meta.url);" },
   plugins: [{ name: 's', setup(b) { b.onResolve({ filter: /\?url$/ }, a => ({ path: a.path, namespace: 'v' })); b.onLoad({ filter: /.*/, namespace: 'v' }, () => ({ contents: 'export default ""' }));
     b.onResolve({ filter: /^pdfjs-dist\/build\/pdf\.mjs$/ }, () => ({ path: path.join(repo, 'node_modules/pdfjs-dist/legacy/build/pdf.mjs') }));
@@ -17,11 +17,11 @@ const fileHandle = p => ({ kind: 'file', name: path.basename(p), async getFile()
 const P = s => process.stdout.write(s + '\n');
 for (const d of process.argv.slice(2)) {
   P(`\n######## ${path.basename(path.dirname(d))}/${path.basename(d)}`);
-  try { const bpu = await m.processBpuFolder(dirHandle(d), 'test', () => {}); P(`PRIX (BPU) : ${bpu.length} fournisseur(s)`);
+  try { const racine = (await m.arborescenceNormalisee(dirHandle(d))).racine; const bpu = await m.processBpuFolder(racine, 'test', () => {}); P(`PRIX (BPU) : ${bpu.length} fournisseur(s)`);
     for (const r of bpu.slice(0, 40)) { const lots = Object.entries(r.lots || {}).map(([n, x]) => `Lot${n}=${x.meta?.stats?.filled ?? '?'}/${x.meta?.stats?.total ?? '?'}${(x.meta?.missingFields || []).length ? ' manque:' + x.meta.missingFields.join('+') : ''}`).join(' '); P(`  ${String(r.fournisseur).padEnd(30)} confiance ${Math.round((r.meta?.overallConfidence || 0) * 100)}%  ${lots || '(aucun lot lu)'}`); } }
   catch (er) { P('PRIX (BPU) ERREUR : ' + (er?.stack || er).toString().split('\n').slice(0, 3).join(' | ')); }
   for (const [sub, type] of [['QT', 'QT'], ['RSE', 'RSE']]) {
-    try { const q = await m.processQuestionnaireFolder(dirHandle(d), sub, type, 'test', () => {}); P(`${type} : ${q.length} fournisseur(s)`);
+    try { const q = await m.processQuestionnaireFolder((await m.arborescenceNormalisee(dirHandle(d))).racine, sub, type, 'test', () => {}); P(`${type} : ${q.length} fournisseur(s)`);
       for (const r of q.slice(0, 40)) { const s = Object.values(r.sections || {}); const tot = s.reduce((a, x) => a + (x.stats?.total || 0), 0), rep = s.reduce((a, x) => a + (x.stats?.answered || 0), 0); P(`  ${String(r.fournisseur).padEnd(30)} confiance ${Math.round((r.meta?.overallConfidence || 0) * 100)}%  ${rep}/${tot} réponses (${s.length} sections)`); } }
     catch (er) { P(`${type} ERREUR : ` + (er?.stack || er).toString().split('\n').slice(0, 3).join(' | ')); }
   }

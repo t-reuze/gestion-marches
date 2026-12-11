@@ -39,11 +39,16 @@ export default function Reponses() {
   );
 
   const { vendors, questions } = session;
-  const v = vendors[activeV] || vendors[0];
+  // Le lot se choisit d'abord : seuls les fournisseurs positionnés sur ce lot sont proposés
+  const tousLesLots = [...new Set(questions.map(q => q.lotNum ?? 0))].sort((a, b) => a - b);
+  const lotPage = lotChoisi === 'tous' ? 'tous' : (tousLesLots.includes(lotChoisi) ? lotChoisi : tousLesLots[0]);
+  const aRepondu = (vv, q) => !q.skipped?.[vv.name] || (q.answers?.[vv.name] && q.answers[vv.name] !== '—');
+  const vendorsLot = lotPage === 'tous' ? vendors : vendors.filter(vv => questions.some(q => (q.lotNum ?? 0) === lotPage && aRepondu(vv, q)));
+  const v = vendorsLot.find(vv => vv.name === (vendors[activeV] || {}).name) || vendorsLot[0] || vendors[0];
   // Un fournisseur ne répond qu'aux lots sur lesquels il est positionné : seules ses questions sont affichées
   const sesQuestions = questions.filter(q => !q.skipped?.[v.name] || (q.answers?.[v.name] && q.answers[v.name] !== '—'));
   const sesLots = [...new Set(sesQuestions.map(q => q.lotNum ?? 0))].sort((a, b) => a - b);
-  const lotActif = lotChoisi === 'tous' ? 'tous' : (sesLots.includes(lotChoisi) ? lotChoisi : sesLots[0]);
+  const lotActif = lotPage === 'tous' ? 'tous' : (sesLots.includes(lotPage) ? lotPage : sesLots[0]);
   const questionsVues = lotActif === 'tous' ? sesQuestions : sesQuestions.filter(q => (q.lotNum ?? 0) === lotActif);
   const nomLot = n => (n ? `Lot ${n}` : 'Sans numéro de lot');
 
@@ -64,13 +69,24 @@ export default function Reponses() {
       <MarcheNavTabs />
 
       {/* Vendor selector */}
+      {tousLesLots.length > 1 && (
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 }}>
+          <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-2)' }}>Lot :</span>
+          {tousLesLots.map(n => (
+            <button key={n} onClick={() => setLotChoisi(n)} className={'btn btn-sm ' + (lotPage === n ? 'btn-primary' : 'btn-outline')}>
+              {n ? `Lot ${n}` : 'Sans lot'} <span style={{ opacity: .75, fontWeight: 500 }}>({vendors.filter(vv => questions.some(q => (q.lotNum ?? 0) === n && aRepondu(vv, q))).length} offres)</span>
+            </button>
+          ))}
+          <button onClick={() => setLotChoisi('tous')} className={'btn btn-sm ' + (lotPage === 'tous' ? 'btn-primary' : 'btn-outline')}>Tous les lots</button>
+        </div>
+      )}
       <div className="vendor-selector">
-        {vendors.map((vv, i) => {
+        {vendorsLot.map((vv) => { const i = vendors.indexOf(vv);
           const a = avg(vv);
           return (
             <div
               key={vv.name}
-              className={'vendor-tab' + (i === activeV ? ' active' : '')}
+              className={'vendor-tab' + (vv.name === v.name ? ' active' : '')}
               style={{ '--vcolor': vv.color }}
               onClick={() => setActiveV(i)}
             >
@@ -81,7 +97,7 @@ export default function Reponses() {
                   {a !== null ? a.toFixed(2) + ' / 5' : 'non noté'}
                 </div>
               </div>
-              {i === activeV && <div className="vendor-tab-bar" style={{ background: vv.color }}></div>}
+              {vv.name === v.name && <div className="vendor-tab-bar" style={{ background: vv.color }}></div>}
             </div>
           );
         })}

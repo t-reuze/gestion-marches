@@ -6,6 +6,7 @@
  */
 import * as XLSX from 'xlsx';
 import { processBpuFolder, processQuestionnaireFolder, processChiffrageFolder } from '../../utils/analysePipeline/index.js';
+import { arborescenceNormalisee } from '../../utils/normaliserOffres.js';
 
 /** Résultats par marché, gardés en mémoire tant que la page reste ouverte. */
 const cache = new Map();
@@ -16,7 +17,9 @@ export const lirePipeline = marcheId => cache.get(marcheId) || null;
  * (aucun fichier de ce type dans le dossier) n'empêche pas les autres.
  */
 export async function lancerPipelineOffres({ dirHandle, marcheId, onEtape = () => {} }) {
-  const res = { dossier: dirHandle?.name || '', bpu: [], qt: [], rse: [], chiffrage: [], erreurs: {} };
+  const nomDossier = dirHandle?.name;
+  dirHandle = (await arborescenceNormalisee(dirHandle)).racine;
+  const res = { dossier: nomDossier || '', bpu: [], qt: [], rse: [], chiffrage: [], erreurs: {} };
   // onEtape reçoit { n, total, libelle, detail } : de quoi afficher « étape 2 sur 4 » et le fichier en cours
   const etapes = [
     ['bpu', 'Prix', m => processBpuFolder(dirHandle, marcheId, m)],

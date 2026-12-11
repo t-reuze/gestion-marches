@@ -23,7 +23,7 @@ import { analyseWithClaude, verifierAvecClaude, decouperFournisseurs } from './l
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const argv = process.argv.slice(2);
 const opt = k => { const i = argv.indexOf('--' + k); return i >= 0 ? argv[i + 1] : null; };
-const dossier = argv.find(a => !a.startsWith('--') && a !== opt('cache') && a !== opt('ecarts'));
+const dossier = argv.find(a => !a.startsWith('--') && a !== opt('cache') && a !== opt('ecarts') && a !== opt('csv') && a !== opt('detail'));
 if (!dossier) { console.error('Usage : node scripts/eval-claude-vs-module.mjs "<dossier des offres>" [--cache f.json] [--ecarts f.json]'); process.exit(1); }
 
 // ── Charge le vrai moteur du module (prévu pour le navigateur) dans Node ──
@@ -66,6 +66,8 @@ if (argv.includes('--module-seul')) {
     const lp = lots.map(l => `${l.num}:${String(r['Lot ' + l.num] || '-').slice(0, 12)}`).filter(x => !/:(-|non)/i.test(x)).join(' ');
     console.log(`  ${String(r['Nom fournisseur']).padEnd(30)} ${String(ok.length).padStart(2)}/${pieces.length} pièces | lots ${lp || '—'} | contact ${Object.entries(r).filter(([k, v]) => /mail|nom contact|^nom$|pr[ée]nom|t[ée]l|fonction/i.test(k) && v).map(([k, v]) => String(v).slice(0, 28)).join(' / ') || '—'}`);
   }
+  // --detail <nom> : toutes les colonnes d'un fournisseur (diagnostic)
+  if (opt('detail')) for (const r of rows.filter(r => compact(r['Nom fournisseur']).includes(compact(opt('detail'))))) console.log(JSON.stringify(Object.fromEntries(Object.entries(r).filter(([k]) => !k.startsWith('_') || k === '_lotStatus')), null, 0));
   process.exit(0);
 }
 
@@ -144,7 +146,8 @@ if (!argv.includes('--sans-verification')) {
 
 // ── 3. Comparaison ──
 const present = v => /^(x|vide|partiel)/i.test(String(v || '').trim());
-const stats = {}; const ecarts = []; let accord = 0, total = 0, compares = 0;
+const stats = {}; const ecarts = []; const cases = []; let accord = 0, total = 0, compares = 0;
+const pseudo = new Map(); const alias = n => { if (!pseudo.has(n)) pseudo.set(n, 'F' + String(pseudo.size + 1).padStart(2, '0')); return pseudo.get(n); };
 const connues = new Set(Object.values(claude).flatMap(v => Object.keys(v.pieces || {})));
 for (const r of rows) {
   const k = compact(r['Nom fournisseur']);
@@ -159,6 +162,7 @@ for (const r of rows) {
     const m = present(r[l]), ref = c?.etat === 'fourni';
     stats[l] ??= { vp: 0, manque: 0, trop: 0, vn: 0 };
     total++;
+    cases.push([alias(r['Nom fournisseur']), l, m ? 1 : 0, ref ? 1 : 0, m === ref ? 1 : 0]);
     if (m === ref) { accord++; stats[l][m ? 'vp' : 'vn']++; continue; }
     if (ref) { stats[l].manque++; ecarts.push({ type: 'manque', piece: l, fournisseur: r['Nom fournisseur'], fichierClaude: c.fichier }); }
     else {
@@ -175,3 +179,10 @@ for (const [l, s] of Object.entries(stats).filter(([, s]) => s.manque + s.trop).
   console.log('  ' + l.padEnd(32) + String(s.manque).padStart(5) + String(s.trop).padStart(9));
 }
 if (opt('ecarts')) await fs.writeFile(opt('ecarts'), JSON.stringify(ecarts, null, 1));
+// --csv : une ligne par case, fournisseurs pseudonymisés (F01…), pour les données de thèse
+if (opt('csv')) {
+  const vp = cases.filter(c => c[2] && c[3]).length, fp = cases.filter(c => c[2] && !c[3]).length, fn = cases.filter(c => !c[2] && c[3]).length;
+  const entete = `# ${path.basename(dossier)} | ${rows.length} fournisseurs | accord ${(100 * accord / total).toFixed(2)} % | precision ${(100 * vp / (vp + fp)).toFixed(2)} % | rappel ${(100 * vp / (vp + fn)).toFixed(2)} %`;
+  await fs.writeFile(opt('csv'), [entete, 'fournisseur;piece;module;claude;accord', ...cases.map(c => c.join(';'))].join('\n'), 'utf8');
+  console.log(`CSV : ${cases.length} cases, précision ${(100 * vp / (vp + fp)).toFixed(1)} %, rappel ${(100 * vp / (vp + fn)).toFixed(1)} %`);
+}

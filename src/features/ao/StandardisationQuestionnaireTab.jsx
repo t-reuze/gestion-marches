@@ -56,7 +56,7 @@ export function buildNotationSession(results, docType) {
         if (!qOrig) continue;
         const k = qKey(qOrig);
         if (!k) continue;
-        if (!qMap.has(k)) qMap.set(k, { question: qOrig, theme: item.theme || '', answers: {}, vendors: new Set() });
+        if (!qMap.has(k)) qMap.set(k, { question: qOrig, theme: item.theme || '', chapitre: sec.sheetSource || '', answers: {}, vendors: new Set() });
         const e = qMap.get(k);
         e.answers[r.fournisseur] = (item.reponse || '').trim() || '—';
         e.vendors.add(r.fournisseur);
@@ -84,6 +84,8 @@ export function buildNotationSession(results, docType) {
         lotLabel: `Lot ${lotNum}`,
         question: entry.question,
         methode: entry.theme,
+        theme: entry.theme,
+        chapitre: entry.chapitre,
         lotVendors: Array.from(entry.vendors),
         answers, notes, comments, skipped,
         xlsxRowIdx: num + 3,

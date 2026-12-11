@@ -1,4 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
+import { ASPECTS, labelAspect, aspectDeFeuille, parserPonderationsRc, ponderationDuLot, chargerPonderation, enregistrerPonderation, notesPonderees } from '../../utils/ponderation';
+import { extractTextFromFile } from '../../utils/analysePipeline/pdfContact.js';
 import { useParams, useNavigate } from 'react-router-dom';
 import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
@@ -76,6 +78,20 @@ export default function Notation() {
 
   const [activeQ, setActiveQ] = useState(0);
   const [selectedLot, setSelectedLot] = useState(null);
+  // Critères pondérés du règlement de consultation, par groupe de lots (mémorisés par marché)
+  const [pond, setPond] = useState(() => chargerPonderation(id));
+  const [pondEtat, setPondEtat] = useState('');
+  const majPond = p => { setPond(p); enregistrerPonderation(id, p); };
+  async function importerRc(file) {
+    if (!file) return;
+    setPondEtat('Lecture du règlement de consultation…');
+    try {
+      const groupes = parserPonderationsRc(await extractTextFromFile(file));
+      if (!groupes.length) { setPondEtat("Aucun tableau de pondération reconnu dans ce fichier (attendu : « Lot(s) : … » suivi des aspects et de leur pourcentage). Saisissez les pondérations à la main."); return; }
+      majPond({ ...pond, groupes, source: file.name });
+      setPondEtat(`${groupes.length} groupe(s) de lots lus dans « ${file.name} ».`);
+    } catch (e) { setPondEtat('Lecture impossible : ' + (e?.message || e)); }
+  }
   const [tab, setTab] = useState('notation');
   const [exporting, setExporting] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
@@ -539,6 +555,18 @@ export default function Notation() {
                     {q.theme}
                   </div>
                 )}
+                {(() => {
+                  const asp = aspectDeFeuille(q.chapitre || '');
+                  const g = ponderationDuLot(pond.groupes, q.lotNum);
+                  const c = asp && g ? g.criteres.find(x => x.cle === asp) : null;
+                  if (!q.chapitre) return null;
+                  return (
+                    <div style={{ display: 'inline-block', background: asp ? '#111827' : '#e5e7eb', color: asp ? '#fff' : '#4b5563', fontSize: 10, fontWeight: 700, padding: '2px 8px', borderRadius: 4, marginBottom: 4, marginRight: 6 }}
+                      title={asp ? `Cette question compte dans « ${labelAspect(asp)} »` : "La feuille « Généralités » identifie l'offre : elle n'entre pas dans la note"}>
+                      {asp ? labelAspect(asp) + (c ? ` — ${c.poids} % de la note` : '') : 'Information, hors note'}
+                    </div>
+                  );
+                })()}
                 {q.lotLabel && (
                   <div style={{ display: 'inline-block', background: 'var(--blue)', color: '#fff', fontSize: 10, fontWeight: 700, padding: '2px 8px', borderRadius: 4, marginBottom: 4 }}>
                     {q.lotLabel}
@@ -638,6 +666,98 @@ export default function Notation() {
               </span>
             </div>
           )}
+          {/* Note pondérée par lot, selon les critères du règlement de consultation */}
+          <div className="card" style={{ marginBottom: 20 }}>
+            <div className="card-header" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+              <span className="card-title">Note pondérée — critères du règlement de consultation</span>
+              <label className="btn btn-outline btn-sm" style={{ marginLeft: 'auto', cursor: 'pointer' }}>
+                {pond.groupes.length ? 'Relire le règlement de consultation' : 'Lire les pondérations dans le règlement de consultation'}
+                <input type="file" accept=".docx,.pdf" style={{ display: 'none' }} onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; importerRc(f); }} />
+              </label>
+            </div>
+            <div className="card-body">
+              {pondEtat && <div style={{ fontSize: 12.5, color: /impossible|Aucun/.test(pondEtat) ? '#b45309' : '#047857', marginBottom: 10 }}>{pondEtat}</div>}
+              {availableLots.length > 0 && (
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 }}>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted)' }}>Lot :</span>
+                  {availableLots.map(lot => (
+                    <button key={lot} className={'btn btn-sm ' + (lotActif === lot ? 'btn-primary' : 'btn-outline')} onClick={() => { setSelectedLot(lot); setActiveQ(0); }}>{lot ? `Lot ${lot}` : 'Sans lot'}</button>
+                  ))}
+                </div>
+              )}
+              {(() => {
+                if (lotActif == null) return <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>Choisissez un lot : la pondération est définie lot par lot.</div>;
+                const groupe = ponderationDuLot(pond.groupes, lotActif);
+                if (!groupe) return (
+                  <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+                    {pond.groupes.length ? `Le règlement de consultation lu ne donne pas de pondération pour le lot ${lotActif}.` : 'Aucune pondération enregistrée pour ce marché. Chargez le règlement de consultation (Word ou PDF) : PRISM y lit le tableau « Critère / Sous-critères / Pondérations » de chaque groupe de lots. Le fichier est lu sur ce poste, rien n\'est transmis.'}
+                  </div>
+                );
+                const res = notesPonderees({ questions, vendors: vendorsLot, lot: lotActif, groupe, manuelles: pond.manuelles });
+                const setManuelle = (vn, cle, val) => majPond({ ...pond, manuelles: { ...pond.manuelles, [lotActif]: { ...(pond.manuelles?.[lotActif] || {}), [vn]: { ...(pond.manuelles?.[lotActif]?.[vn] || {}), [cle]: val } } } });
+                const setPoids = (cle, val) => majPond({ ...pond, groupes: pond.groupes.map(g => g === groupe ? { ...g, criteres: g.criteres.map(c => c.cle === cle ? { ...c, poids: Math.max(0, Math.min(100, Number(val) || 0)) } : c) } : g) });
+                const totalPoids = groupe.criteres.reduce((a, c) => a + c.poids, 0);
+                const classes = [...vendorsLot].sort((a, b) => (res[b.name].note ?? -1) - (res[a.name].note ?? -1));
+                return (
+                  <>
+                    <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginBottom: 8 }}>
+                      Lots {groupe.lots.join(', ')}{pond.source ? ` — d'après « ${pond.source} »` : ''}. Les aspects technique et opérationnel viennent des notes du questionnaire technique ; les autres sont à saisir sur 5.
+                      {totalPoids !== 100 && <strong style={{ color: '#b45309' }}> Attention : les pondérations totalisent {totalPoids} %.</strong>}
+                    </div>
+                    <div className="table-container" style={{ overflowX: 'auto' }}>
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Offre</th>
+                            {groupe.criteres.map(c => (
+                              <th key={c.cle} className="td-center" title={c.sousCriteres}>
+                                {labelAspect(c.cle)}
+                                <div style={{ fontWeight: 500, marginTop: 2 }}>
+                                  <input type="number" min="0" max="100" value={c.poids} onChange={e => setPoids(c.cle, e.target.value)} style={{ width: 52, textAlign: 'right', fontSize: 12, padding: '1px 4px' }} /> %
+                                </div>
+                              </th>
+                            ))}
+                            <th className="td-center">Note pondérée /5</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {classes.map((v, rang) => {
+                            const r = res[v.name];
+                            return (
+                              <tr key={v.name}>
+                                <td style={{ fontWeight: 700, color: v.color }}>{rang + 1}. {v.label.split('(')[0].trim()}</td>
+                                {groupe.criteres.map(c => {
+                                  const a = r.parAspect[c.cle];
+                                  const auto = ASPECTS.find(x => x.cle === c.cle)?.source === 'questionnaire';
+                                  return (
+                                    <td key={c.cle} className="td-center">
+                                      {auto ? (
+                                        <>
+                                          <strong>{a.note !== null ? a.note.toFixed(2) : '—'}</strong>
+                                          <div style={{ fontSize: 10.5, color: a.notees < a.total ? '#b45309' : 'var(--text-muted)' }}>{a.notees}/{a.total} questions notées</div>
+                                        </>
+                                      ) : (
+                                        <input type="number" min="0" max="5" step="0.1" value={pond.manuelles?.[lotActif]?.[v.name]?.[c.cle] ?? ''} placeholder="—"
+                                          onChange={e => setManuelle(v.name, c.cle, e.target.value)} style={{ width: 62, textAlign: 'center', fontSize: 13, padding: '2px 4px' }} />
+                                      )}
+                                    </td>
+                                  );
+                                })}
+                                <td className="td-center">
+                                  <strong style={{ fontSize: 15 }}>{r.note !== null ? r.note.toFixed(3) : '—'}</strong>
+                                  {r.note !== null && r.poidsRenseigne < r.poidsTotal && <div style={{ fontSize: 10.5, color: '#b45309' }}>provisoire : {r.poidsRenseigne} % des critères notés</div>}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+          </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(220px,1fr))', gap: 12, marginBottom: 20 }}>
             {ranking.map((v, r) => (
               <div key={v.name} className="card">

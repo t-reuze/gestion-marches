@@ -16,6 +16,8 @@
 
 // ─── Normalisation des noms (même logique que l'outil copie-clcc.ps1) ─────────
 
+import { planDepuisChemins, normaliserChemin } from './normaliserOffres.js';
+
 export const norm = s => String(s || '')
   .normalize('NFD').replace(/[̀-ͯ]/g, '')
   .toLowerCase()
@@ -144,7 +146,10 @@ const RX_COMPLEMENT = /^compl[eéè]ments?\s+(?:\d+\s+)?(.+?)(?:\s+lot\s+.*)?$/i
  * @param {string[]} paths chemins relatifs avec « / »
  */
 export function groupFiles(paths) {
-  let split = paths.map(p => ({ path: p, seg: p.split('/') }));
+  // Même normalisation que le moteur d'analyse (régularisations, pièces à la racine d'un lot, noms inversés) ;
+  // le chemin d'origine est conservé dans « path », seul le découpage est normalisé.
+  const plan = planDepuisChemins(paths);
+  let split = paths.map(p => ({ path: p, seg: normaliserChemin(plan, p).split('/') }));
   // Retire les dossiers enveloppes : un dossier unique qui contient tous les sous-dossiers
   // (les fichiers posés à côté de lui, ex. un tableau d'ouverture des plis, restent « communs »).
   for (let garde = 0; garde < 4; garde++) {
@@ -164,7 +169,7 @@ export function groupFiles(paths) {
     const c = fournisseur.match(RX_COMPLEMENT);
     if (c) fournisseur = c[1].trim();
     // Marqueur de suivi ajouté par l'acheteur en fin de nom de dossier (« AIXIAL OK », « X validé »)
-    fournisseur = fournisseur.replace(/\s+(ok|valid[eé]e?)\s*$/i, '').trim();
+    fournisseur = fournisseur.replace(/\s+(ok|valid[eé]e?)\s*$/i, '').replace(/[\s\-_]*\(?\s*(?:non[\s\-_]*conformes?|rejet[ée]e?s?|[ée]cart[ée]e?s?)\s*\)?\s*$/i, '').trim();
     if (lot == null) { const ml = name.match(/lot[\s_\-]*(\d+)/i); if (ml) lot = parseInt(ml[1], 10); }
     return { path, name, fournisseur, lot, dossiers: dirs.slice(i + 1) };
   });

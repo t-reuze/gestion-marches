@@ -136,6 +136,11 @@ try {
   t = await texte();
   etape(url.endsWith('/notation') && !/Aucun(e)? (fichier|question|session)/i.test(t.slice(0, 1500)), `La notation s'ouvre avec les questionnaires (${url})`);
   await capture('notation');
+  // Synthèse : note pondérée d'après le règlement de consultation (ici sans RC chargé : le message d'invite doit s'afficher)
+  etape(await js(`const e = [...document.querySelectorAll('button, div, span, a')].find(x => x.childElementCount === 0 && x.innerText && x.innerText.trim() === 'Synthèse'); if (!e) return false; e.click(); return true;`), 'Ouverture de la synthèse de la notation');
+  await pause(800);
+  etape(/note pondérée/i.test(await texte()), 'La synthèse propose la note pondérée par lot');
+  await capture('notation-synthese');
 
   // Onglets du marché alimentés par l'analyse : réponses par fournisseur (choix du lot) et contacts
   await js(`location.hash = '#/marche/${marche}/reponses'; return 1;`);

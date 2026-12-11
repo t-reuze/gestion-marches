@@ -8,6 +8,7 @@
 import XLSX from 'xlsx-js-style';
 import JSZip from 'jszip';
 import { extractContactsFromWorkbook } from './analysePipeline/contactExtractor.js';
+import { arborescenceNormalisee } from './normaliserOffres.js';
 import { extractContactFromPdfFile, extractAllContactsFromPdfFile } from './analysePipeline/pdfContact.js';
 import { extractContactFromDocxFile, extractAllContactsFromDocxFile } from './analysePipeline/docxContact.js';
 
@@ -141,7 +142,7 @@ export const normSupName = s => {
     .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .replace(/\s+ok$/i, '')
     // Mention ajoutée par l'acheteur au nom du dossier (« Fournisseur-non conforme »)
-    .replace(/[\s\-_]+non[\s\-_]*conformes?\s*$/i, '')
+    .replace(/[\s\-_]*\(?\s*(?:non[\s\-_]*conformes?|rejete?e?s?|ecarte?e?s?)\s*\)?\s*$/i, '')
     .replace(/[\(\)\[\]\.,;:'"\/\\]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -212,6 +213,13 @@ const normPath = s => {
 // ─── Détection documents ──────────────────────────────────────────────────────
 
 const DOC_RULES = {
+  // Questionnaire technique remis en PDF (signé) : la pièce est fournie
+  'QT PDF': {
+    ext: ['.pdf', '.p7m'],
+    anyName: ['questionnaire technique', 'questionnaires techniques', 'questionnaire tech'],
+    exclude: ['rse', 'securite', 'cyber', 'vierge'],
+    excludeOnName: true,
+  },
   'QT (Annexe 1)': {
     ext: ['.xls', '.xlsx'],
     any: ['annexe 1', 'annexe1', 'qt lot', 'qt_lot', 'questionnaire technique',
@@ -220,8 +228,8 @@ const DOC_RULES = {
               'bordereau', 'standardis'],
   },
   'BPU (Annexe 5)': {
-    ext: ['.xls', '.xlsx'],
-    any: ['annexe 5', 'annexe5', 'bpu', 'bordereau de prix', 'bordereau prix',
+    ext: ['.xls', '.xlsx', '.pdf', '.p7m'],
+    any: ['annexe 5', 'annexe5', 'bpu', 'bordereau de prix', 'bordereau prix', 'borderaux prix', 'borderau prix',
           'bordereau unitaire', 'tarifs', 'grille tarifaire', 'grille de prix'],
     exclude: ['annexe 3', 'annexe3', 'chiffrage', 'standardis'],
   },
@@ -252,7 +260,9 @@ const DOC_RULES = {
           'cahier des clauses admin', 'conditions administratives'],
     // (un fichier « CCAP_CCTP_signés » vaut pour les deux pièces)
     exclude: ['bpu', 'bordereau', 'annexe 5', 'annexe5', 'reserves ccap', 'derogations ccap', 'ccap annexe',
-              'ccap additif', 'additif ccap', 'additif au ccap', 'fiche contact', 'fiche-contact', 'fiche_contact', 'ccap fiche', 'ccap qrse', 'ccap form', 'ccap-qrse', 'ccap_form', 'ccap_fiche',
+              'ccap additif', 'additif ccap', 'additif au ccap', 'fiche contact', 'fiche-contact', 'fiche_contact', 'ccap fiche', 'ccap qrse', 'ccap-qrse', 'ccap_fiche',
+              // « CCAP_Form… » (formulaire) mais pas « CCAP_Formation_… » (marché de formation)
+              /ccap[\s_\-]form(?!ation)/,
               'complement ccap', 'ccap complement', 'complement au ccap', 'complement du ccap', 'ccap reserves', 'ccap annexe complementaire'],
   },
   'CCTP signé': {
@@ -281,8 +291,9 @@ const DOC_RULES = {
   'ATTRI1 / Acte Engagement': {
     ext: null,
     any: ['attri1', 'attri', 'acte engagement', 'acte d engagement',
-          'acte dengagement', 'acte d engag', 'acte engag', 'accord-cadre', 'accord cadre'],
-    regexAny: [/(?:^|[\s_\-\/\\])ae(?:[\s_\-\.\/\\]|$)/],
+          'acte dengagement', 'acte d engag', 'acte engag', 'actes engag', 'actes d engag', 'accord-cadre', 'accord cadre'],
+    // « AE » et « A_E » (« LT_A_E_Unicancer Lot 3 »)
+    regexAny: [/(?:^|[\s_\-\/\\])a[\s_.]?e(?:[\s_\-\.\/\\]|$)/],
     exclude: [],
   },
   'Fiche Contacts': {
@@ -291,7 +302,8 @@ const DOC_RULES = {
           'fiche contact', 'referent', 'correspondant', 'responsable marche'],
     // « équipe » en mot entier (pas « équipement »)
     regexAny: [/(?:^|[\s_\-])equipe(?:[\s_\-.]|$)/],
-    exclude: ['materiovig', 'vigilance'],
+    // « Annexe 4 » est la fiche contacts dans certains marchés, le bordereau de prix dans d'autres
+    exclude: ['materiovig', 'vigilance', 'bpu', 'bordereau'],
   },
   'DUME': {
     ext: null,
@@ -321,7 +333,7 @@ const DOC_RULES = {
           '12_attestation', 'insurance', 'liability', 'e&o', 'glpl',
           'chubb', 'hiscox', 'allianz', 'zurich insurance', 'attestation rcp', 'attestation rc', 'rcp attestation',
           'assurances attestation', 'versicherung', 'rc decennale', 'decennale'],
-    regexAny: [/(?:^|[\s_\-])rc pro(?:[\s_\-.]|$)/],
+    regexAny: [/(?:^|[\s_\-])rc ?pro(?:[\s_\-.]|$)/],
     anyName: ['assurance'],
     // Abréviations : « att_assur », « ATT_ASS_RC », « Attest_RC », « Att_RCP »
     regexName: [/(?:^|[\s_\-])rcp(?:[\s_\-.]|$)/, /(?:^|[\s_\-])rc[\s_\-]+(?:20\d\d[\s_\-]+)?(?:axa|allianz|maif|mma|generali|hiscox|chubb)/, /(?:^|[\s_\-])att(?:est)?[\s_\-.]+(?:ass|rc)/,
@@ -341,9 +353,10 @@ const DOC_RULES = {
   'Attestation sociale': {
     ext: null,
     any: ['attestation sociale', 'attestations sociales', 'declarations sociales', 'urssaf', 'ursaff', 'ursaf', 'cotisations sociales',
-          'social declaration', '7_attestation', 'attestation de vigilance', 'attestation vigilance',
+          'social declaration', 'attestation de vigilance', 'attestaion vigilance', 'attestaion de vigilance', 'attestation vigilance',
           'certificat social', 'fiscale et sociale', 'social certificate', 'social contributions', 'tax and social', 'unbedenklichkeitsbescheinigung', 'social security certificate', 'fiscales et sociales', 'certificat securite sociale', 'certificat de securite sociale', 'seguridad social'],
     regexName: [/(?:^|[\s_\-])att(?:est)?[\s_\-.]+(?:soc|vigi)/],
+    regexAny: [/(?:^|[^0-9])7[\s_]attestation(?![\s_]*fiscal)/],
     exclude: ['materiovigilance', 'vigilance reporting', 'post market'],
   },
   'Engagement confidentialité': {
@@ -360,15 +373,17 @@ const DOC_RULES = {
           'declaration de conformite', 'declaration of conformity', 'declaration ce', 'declarations ce',
           'ue de conformite', 'eu declaration', 'konformitaetserklaerung', 'ce declaration', 'doc ue', 'konformitatserklarung',
           '8_marquage', 'certificate mdd', 'certificato', 'marquages ce', 'marquages_ce', 'marquage_ce'],
-    regexAny: [/(?:^|[\s_\-])(?:ce|ec) certificat/, /certif(?:icat)?(?:e|s)? (?:ce|ec)(?:[\s_\-.]|$)/, /declaration (?:ue|ce|eu)(?: de)? conformite/, /(?:^|[\s_\-])ce (?:mdr|mdd|ivdr)\b/, /\bce[\s_\-]certificat/],
+    regexAny: [/(?:^|[\s_\-])ec declaration/, /(?:^|[\s_\-])(?:ce|ec) certificat/, /certif(?:icat)?(?:e|s)? (?:ce|ec)(?:[\s_\-.]|$)/, /declaration (?:ue|ce|eu)(?: de)? conformite/, /(?:^|[\s_\-])ce (?:mdr|mdd|ivdr)\b/, /\bce[\s_\-]certificat/],
     regexName: [/(?:^|[\s_\-])(?:mdr|ivdr)[\s_\-]+(?:qms[\s_\-]+)?cert/, /^(?!cv[\s_\-]).*[\s_\-]ce\.(?:pdf|zip|p7m)$/, /(?:^|[\s_\-])ce[\s_\-]+(?:marking|\+)/, /^\d+[\s_\-]+ce[\s_\-]/],
-    exclude: [],
+    // Certificats ISO et fiche SIREN rangés dans un dossier « Marquages CE et certifications »
+    exclude: [/(?:^|\s)iso\s?\d{4,5}(?:\s|$)|(?:^|\s)iso(?:\s|$)|siren|repertoire sirene?/],
+    excludeOnName: true,
   },
   'Certifications ISO': {
     ext: null,
     any: ['iso 9001', 'iso 13485', 'iso 14001', 'iso 27001', 'iso 50001', 'certification iso', 'certificat iso', 'iso certificate', 'certificat hds', 'certification hds'],
     regexName: [/(?:^|[\s_\-])iso(?:[\s_\-.]|$)/],
-    regexAny: [/(?:^|[\s_\-])iso ?\d{4,5}(?:[\s_\-.:]|$)/],
+    regexAny: [/(?:^|[\s_\-])iso ?\d{4,5}(?:[\s_\-.:]|$)/, /(?:^|[\s_\-])(?:9001|13485|14001|27001|45001|50001)(?:[\s_\-.:]|$)/],
     exclude: [],
   },
   'Mémoire technique': {
@@ -383,7 +398,8 @@ const DOC_RULES = {
               'dossier technique', 'proposition organisationnelle', 'proposition technique', 'offre technique',
               'dossier organisationnel', 'organisationnel et technique', 'offre organisationnelle',
               'note methodologique', 'note technique', 'methodologie', 'technical proposal', 'technical offer',
-              'cadre de reponse', 'technical response', 'reponse technique', 'reponse ao', 'proposition d accompagnement'],
+              'cadre de reponse', 'technical response', 'reponse technique', 'reponse ao', 'proposition d accompagnement',
+              'dossier de reponse', 'presentation technique', 'document technique'],
     regexName: [/(?:^|[\s_\-])mt[\s_\-]/, /(?:^|[\s_\-])mem(?:oire)?[\s_\-]+tech/, /(?:^|[\s_\-])mt[\s_\-]+v\d/, /(?:^|[\s_\-])crt(?:[\s_\-.])/, /(?:^|[\s_\-])mt\.(?:pdf|docx?)$/, /^\d+[\s_\-]+mt[\s_\-]/],
     exclude: ['questionnaire', 'brochure', 'manuel', 'manual', 'datasheet', 'fiche produit', '.xlsx', '.xls', 'annual report', 'rapport annuel'],
     excludeOnName: true,
@@ -399,8 +415,10 @@ const DOC_RULES = {
     regexName: [/maint[\s_\-]+contra[ct]/, /(?:contrat|ctr)[\s_\-]+(?:de[\s_\-]+)?(?:maint|entretien)/, /conditions[\s_\-]+de[\s_\-]+maintenance/,
                 /contra[ct]t?[\s_\-]+type[\s_\-]+maintenance/, /convention[\s_\-]+de[\s_\-]+service/],
     // Un contrat rangé dans un dossier « Maintenance »
-    regexAny: [/maintenance[^\/]*\/[^\/]*contrat[^\/]*$/],
-    exclude: [],
+    regexAny: [/maintenance[^\/]*\/[^\/]*contrat[^\/]*$/, /conditions[\s_\-]+generales[\s_\-]+de[\s_\-]+maintenance/],
+    // Agrément d'hébergeur de données de santé rangé dans « 4_Maintenance » : pas un contrat
+    exclude: ['hebergement de donnees', 'agrement prestation', 'agrement hds', 'assurance securite'],
+    excludeOnName: true,
   },
   'Rétroplanning': {
     ext: null,
@@ -423,7 +441,8 @@ const DOC_RULES = {
           'datasheet', 'data sheet', 'fiche produit', 'fiche technique', 'fiches techniques', 'spec sheet', 'docs com', 'flyer', 'leaflet', 'one pager', 'onepager',
           'presentation corporate', 'presentation societe', 'presentation entreprise', 'presentation de la societe',
           'company presentation', 'presentation globale', 'presentation de notre societe', 'presentation generale', 'presentation du cabinet', 'presentation de l entreprise', 'tarif public'],
-    exclude: ['catalogue formation', 'catalogue de formation'],
+    // « Plaquette bilan » = comptes annuels présentés par l'expert-comptable, pas une brochure
+    exclude: ['catalogue formation', 'catalogue de formation', 'plaquette bilan', 'plaquette comptable', 'plaquette financiere', 'plaquette des comptes', 'plaquette annuelle'],
     excludeOnName: true,
   },
   'Certificats de visites': {
@@ -465,7 +484,7 @@ const DOC_RULES = {
           'systeme qualite', 'demarche qualite', 'politique qualite',
           'quality manual', 'quality policy', 'quality management',
           'manuel qualite', 'assurance qualite', 'quality assurance', 'plan qualite', 'qa management', 'quality plan', 'qualiopi', 'organisation qualite', 'organisation_qualite', 'process qualite', 'processus qualite', 'process_qualite'],
-    anyName: ['qmm', 'sop qua'],
+    anyName: ['qmm', 'sop qua', 'qualitypolicy', 'qms letter'],
     regexName: [/(?:^|[\s_\-])smq(?:[\s_\-.]|$)/, /(?:^|[\s_\-])paq(?:[\s_\-.]|$)/],
     exclude: [],
   },
@@ -496,7 +515,8 @@ const DOC_RULES = {
           'conformite cyber', 'norme cyber', 'cyber security', 'cybersecurity',
           'information security', 'securite de l information', 'data security', 'mds2',
           'pgsi', 'pssi', 'securite si', 'politique securite', 'politique de securite', 'securite logiciel', 'product security', 'it security', 'security concept', 'pentest',
-          'plan assurance securite', 'plan d assurance securite', 'security white paper', 'securite des systemes d information'],
+          'plan assurance securite', 'plan d assurance securite', 'security white paper', 'securite des systemes d information',
+          'platform security', 'plateform security', 'security whitepaper'],
     regexName: [/(?:^|[\s_\-])ssi(?:[\s_\-.]|$)/, /^(?:\d+[\s_\-]+)?cyber[\s_\-.]/,
                 // Annexe « A2 – CCTP Sécurité » des marchés d'équipements (questionnaire sécurité du SI)
                 /(?:^|[\s_\-])a2[\s_\-]+.{0,30}securite/, /cctp[\s_\-]+securite/, /questionnaire[\s_\-]+(?:de[\s_\-]+)?securite/],
@@ -516,7 +536,9 @@ const DOC_RULES = {
     any: ['complement ccap', 'avenant ccap', 'ccap complement', 'modification ccap', 'ccap additif', 'additif ccap', 'additif au ccap', 'ccap_additif',
           'complement au ccap', 'complement du ccap', 'ccap reserves', 'ccap annexe complementaire', 'ccap derogation'],
     regexAny: [/ccap.{0,25}(?:complement|derogation|reserve)/, /(?:complement|derogation|reserve)s?.{0,12}ccap/],
-    exclude: [],
+    // Fiche contacts (annexe du CCAP) rangée dans un dossier « Complément »
+    exclude: ['fiche contact', 'fiche_contact', 'fiche-contact'],
+    excludeOnName: true,
   },
   'Délégation de pouvoir': {
     ext: null,
@@ -622,7 +644,7 @@ export function detectDocs(files, lots = []) {
       if (/^(?:sans objet|non applicable|non concerne|neant|n ?\/? ?a)(?:[\s_\-.]|$)/.test(nom)) return false;
       const p = fileOnly ? nom : chemin;
       const cibleExcl = excludeOnName ? nom : p;
-      if (exclKw.some(kw => kwMatch(cibleExcl, kw))) return false;
+      if (exclKw.some(kw => (kw instanceof RegExp ? kw.test(cibleExcl) : kwMatch(cibleExcl, kw)))) return false;
       if (anyKw.some(kw => kwMatch(p, kw))) return true;
       if (regexAny && regexAny.some(rx => rx.test(p))) return true;
       if (anyName && anyName.some(kw => kwMatch(nom, kw))) return true;
@@ -997,6 +1019,9 @@ export function compareAnnuaireWithRef(annuaireRows, refData, docLabels) {
  * @returns {Promise<{ rows: object[], warning: string }>}
  */
 export async function scanAnnuaire(rootHandle, config, onProgress = () => {}) {
+  // Rangements atypiques (dossier « Régularisation », pièces posées à la racine d'un lot,
+  // nom de candidat mal orthographié) : l'analyse porte sur une arborescence normalisée.
+  rootHandle = (await arborescenceNormalisee(rootHandle)).racine;
   // ── Auto-descente : détecte les dossiers intermédiaires (wrappers) ──
   // Un wrapper = un dossier qui ne contient QUE des sous-dossiers (pas de fichiers
   // exploitables) ET dont les sous-dossiers eux-mêmes ne contiennent que des sous-dossiers
@@ -1055,10 +1080,10 @@ export async function scanAnnuaire(rootHandle, config, onProgress = () => {}) {
 
   const supInfo = {};
   const ensure = (norm, display) => {
-    const nonConforme = /[\s\-_]+non[\s\-_]*conformes?\s*$/i.test(String(display || ''));
+    const nonConforme = /[\s\-_]*\(?\s*(?:non[\s\-_]*conformes?|rejet[ée]e?s?|[ée]cart[ée]e?s?)\s*\)?\s*$/i.test(String(display || ''));
     if (supInfo[norm] && nonConforme) supInfo[norm].nonConforme = true;
     if (!supInfo[norm]) supInfo[norm] = {
-      displayName: String(display || '').replace(/[\s\-_]+non[\s\-_]*conformes?\s*$/i, '').trim(), nonConforme, lots: new Set(),
+      displayName: String(display || '').replace(/[\s\-_]*\(?\s*(?:non[\s\-_]*conformes?|rejet[ée]e?s?|[ée]cart[ée]e?s?)\s*\)?\s*$/i, '').trim(), nonConforme, lots: new Set(),
       hasQT: false, hasBpu: false, hasOptim: false, hasRse: false, hasChiffrage: false,
       bpuMissing: {},
     };
@@ -1154,6 +1179,8 @@ export async function scanAnnuaire(rootHandle, config, onProgress = () => {}) {
           if (r.slice(1).some((v, i) => !templateCols.has(i + 1) && isNum(v))) continue;
           // Réponse en toutes lettres du candidat : la ligne est renseignée, ce n'est pas un prix manquant
           if (r.some(v => /inclus|offert|gratuit|compris|sans surco[uû]t|non disponible|sur devis|voir ci|sans objet|n[ée]ant|non concern|non applicable/i.test(String(v ?? '')))) { filledLines++; continue; }
+          // Ligne d'en-tête répétée au fil de la feuille (« Coût HT | Taux de remise | TVA… ») : pas un article
+          if (r.filter(v => typeof v === 'string' && v.length <= 60 && !/^\s*\d/.test(v) && /prix|co[uû]t|tarif|montant|remise|\btva\b|r[ée]f[ée]rence|d[ée]signation|quantit|unit[ée]|\bht\b|\bttc\b/i.test(v)).length >= 3) continue;
           const libelles = r.filter(v => { const t = String(v ?? '').trim(); return t && !isNum(v) && t.length <= 120; });
           if (libelles.length >= 3) articlesSansPrix++;
         }
@@ -1247,7 +1274,7 @@ export async function scanAnnuaire(rootHandle, config, onProgress = () => {}) {
   function classifyAndProcess(file, supplierName) {
     const lower = file.name.toLowerCase();
     if (/standardis/i.test(lower)) return; // déjà traité
-    const isBpu = /bpu|annexe.?5|bordereau|prix|tarif|price.?schedule|unit.?price|annexe.financi/i.test(lower) && !/chiffrage|mission.type|estimatif/i.test(lower);
+    const isBpu = /bpu|annexe.?5|bordereau|borderau|prix|tarif|price.?schedule|unit.?price|annexe.financi/i.test(lower) && !/chiffrage|mission.type|estimatif/i.test(lower);
     // « Annexe 3 CCTP Rétroplanning » n'est pas un chiffrage
     const isChiffrage = /chiffrage|annexe.?3|mission.type|simulation/i.test(lower) && !/planning|question+aire|(?:^|[\s_\-])qt(?:[\s_\-.])|chiffres?.cl/i.test(lower);
     // RSE : mot entier (pas « bourse », « reverse »), y compris dans le nom des dossiers parents
@@ -1338,7 +1365,7 @@ export async function scanAnnuaire(rootHandle, config, onProgress = () => {}) {
           }
         }
       } else {
-        supplierFolders.push({ dirName: lotName, dirHandle: lotHandle });
+        supplierFolders.push({ dirName: extractComplementBase(lotName) || lotName, dirHandle: lotHandle });
       }
     }
     // Dédoublonne par nom de fournisseur (même fournisseur dans plusieurs lots)
@@ -1348,8 +1375,13 @@ export async function scanAnnuaire(rootHandle, config, onProgress = () => {}) {
       if (!seen.has(key)) seen.set(key, []);
       seen.get(key).push(sf);
     }
+    // Tous les dossiers d'un fournisseur sont lus (un par lot, plus ses compléments, lus en dernier) :
+    // ne garder que le premier laissait de côté les bordereaux rangés dans les autres lots.
     supplierFolders = [];
-    for (const [, entries] of seen) supplierFolders.push(entries[0]);
+    for (const [, entries] of seen) {
+      const tries = [...entries].sort((a, b) => (/^compl/i.test(a.dirHandle?.name || '') ? 1 : 0) - (/^compl/i.test(b.dirHandle?.name || '') ? 1 : 0));
+      supplierFolders.push(...tries);
+    }
   } else {
     supplierFolders = rootSubdirs
       .filter(s => !SKIP_FALLBACK.has(normSupName(s.name)))
@@ -1445,14 +1477,18 @@ export async function scanAnnuaire(rootHandle, config, onProgress = () => {}) {
           if (!folderMap[n]) folderMap[n] = { name: compBase2 || name, handle };
           else if (!compBase2 && extractComplementBase(folderMap[n].name)) folderMap[n] = { name, handle };
           if (!folderMapAll[n]) folderMapAll[n] = [];
-          folderMapAll[n].push({ name, handle });
+          // Lot de rangement : un acte d'engagement rangé dans « Lot 21/<Fournisseur> » vaut pour le lot 21
+          folderMapAll[n].push({ name, handle, lot: parseInt((lotName.match(/\d+/) || ['0'])[0], 10) || null });
         }
       } else {
         if (/mise au point/i.test(lotName)) continue;
-        const n = normSupName(lotName);
+        // « Complément <Fournisseur> » à la racine (issu d'un dossier de régularisation) : rattaché au fournisseur
+        const compBase3 = extractComplementBase(lotName);
+        const n = normSupName(compBase3 || lotName);
         if (!SKIP_DIRS.has(n)) {
-          folderMap[n] = { name: lotName, handle: lotHandle };
-          folderMapAll[n] = [{ name: lotName, handle: lotHandle }];
+          if (!folderMap[n] || (!compBase3 && extractComplementBase(folderMap[n].name))) folderMap[n] = { name: compBase3 || lotName, handle: lotHandle };
+          if (!folderMapAll[n]) folderMapAll[n] = [];
+          folderMapAll[n].push({ name: lotName, handle: lotHandle });
         }
       }
     }
@@ -1522,7 +1558,7 @@ export async function scanAnnuaire(rootHandle, config, onProgress = () => {}) {
     // Accumule les fichiers de TOUS les dossiers du fournisseur (multi-lots)
     for (const f of allFolders) {
       const files = await getAllFiles(f.handle);
-      supFiles.push(...files);
+      supFiles.push(...(f.lot ? files.map(x => ({ ...x, lotDossier: f.lot })) : files));
     }
     let raw = {};
     // Pièces présentes uniquement dans un dossier « Complément » (reçues après l'offre initiale)
@@ -1554,12 +1590,20 @@ export async function scanAnnuaire(rootHandle, config, onProgress = () => {}) {
       // Lots cités dans un chemin, y compris les listes : « lot 2 », « LOT 1 et 3 », « lots 1, 2 & 4 »
       const lotsCites = p => {
         const out = new Set();
-        for (const m of p.matchAll(/(?:^|[\s_\-\/\\])lots?\s*(\d+(?:\s*(?:,|et|&|\+)\s*\d+)*)/gi)) {
+        // « lot 2 », « lots 1, 2 & 4 », « LOT 1 et 3 » ; une suite séparée par de simples espaces
+        // (« LOT N°29-30-31 » une fois normalisé) seulement à partir de trois numéros sans zéro initial,
+        // pour ne pas lire « LOT 6/02 FINANCIER » comme « lots 6 et 2 »
+        for (const m of p.matchAll(/(?:^|[\s_\-\/\\])lots?\s*(?:n[°o]?\s*)?(\d{1,2}(?:\s*(?:,|et|&|\+)\s*\d{1,2})*)(?:\s+([1-9]\d?(?:\s+[1-9]\d?)+)(?!\d))?/gi)) {
           for (const x of m[1].match(/\d+/g)) out.add(parseInt(x, 10));
+          if (m[2] && !/[,&+]|et/.test(m[1])) for (const x of m[2].match(/\d+/g)) out.add(parseInt(x, 10));
         }
         return out;
       };
-      const aeParFichier = supFiles.map(f => normPath(f.path || f.name)).filter(isAeFile).map(lotsCites);
+      // Lots d'un acte : ceux que cite son chemin ; à défaut, le lot du dossier où il est rangé
+      const aeParFichier = supFiles.filter(f => isAeFile(normPath(f.path || f.name))).map(f => {
+        const cites = lotsCites(normPath(f.path || f.name));
+        return cites.size || !f.lotDossier ? cites : new Set([f.lotDossier]);
+      });
       for (const lot of lots) {
         if (attriByLot[n][lot.num]) continue;
         attriByLot[n][lot.num] = aeParFichier.some(set => set.has(lot.num));
@@ -1570,7 +1614,7 @@ export async function scanAnnuaire(rootHandle, config, onProgress = () => {}) {
       const anyLotRx = /(?:^|[\s_\-\/\\])lot\s*\d+(?:[\s_\-\.\/\\]|$)/i;
       const hasGenericAe = supFiles.some(f => {
         const p = normPath(f.path || f.name);
-        return isAeFile(p) && !anyLotRx.test(p);
+        return isAeFile(p) && !anyLotRx.test(p) && !f.lotDossier;
       });
       if (hasGenericAe) {
         for (const lot of lots) {
@@ -1586,7 +1630,7 @@ export async function scanAnnuaire(rootHandle, config, onProgress = () => {}) {
       const l = name.toLowerCase();
       if (/standardis/i.test(l)) return null;
       if (/contact|annexe.?4|interlocuteur|coordonn|referent|correspondant/i.test(l)) return 'Contacts';
-      if (/bpu|annexe.?5|bordereau/i.test(l) && !/chiffrage|mission.type/i.test(l)) return 'BPU';
+      if (/bpu|annexe.?5|bordereau|borderau/i.test(l) && !/chiffrage|mission.type/i.test(l)) return 'BPU';
       if (/chiffrage|annexe.?3|mission.type|simulation/i.test(l)) return 'Chiffrage';
       if (/rse|durable|environn/i.test(l)) return 'RSE';
       if (/(?:^|[\s_\-])qt(?:[\s_\-.]|$)|questionnaire.?tech|questionnaire.?technique|annexe.?1/i.test(l)) return 'QT';
@@ -1694,8 +1738,8 @@ export async function scanAnnuaire(rootHandle, config, onProgress = () => {}) {
       : (raw['Optim. Tarifaire'] ? 'x' : 'non fourni');
     // À défaut de questionnaire au modèle Unicancer, une réponse technique hors modèle compte comme fournie (et est signalée)
     const qtHors = !info.hasQT && !raw['QT (Annexe 1)'] && info.qtHorsModele;
-    row['QT (Annexe 1)'] = docVal(info.hasQT || raw['QT (Annexe 1)'] || qtHors);
-    row['QT'] = docVal(info.hasQT || raw['QT (Annexe 1)'] || qtHors);
+    row['QT (Annexe 1)'] = docVal(info.hasQT || raw['QT (Annexe 1)'] || raw['QT PDF'] || qtHors);
+    row['QT'] = docVal(info.hasQT || raw['QT (Annexe 1)'] || raw['QT PDF'] || qtHors);
     if (qtHors) row._qtHorsModele = info.qtHorsModele;
     row['BPU Chiffrage'] = docVal(info.hasChiffrage || raw['BPU Chiffrage']);
     row['Chiffrage'] = docVal(info.hasChiffrage || raw['BPU Chiffrage']);
@@ -1796,7 +1840,7 @@ export async function bundleResponsesByDocType(rootHandle, onProgress = () => {}
   const classify = (name) => {
     const l = name.toLowerCase();
     if (/standardis/i.test(l)) return null; // exclure fichiers déjà standardisés
-    if (/bpu|annexe.?5|bordereau/i.test(l) && !/chiffrage|mission.type/i.test(l)) return 'BPU';
+    if (/bpu|annexe.?5|bordereau|borderau/i.test(l) && !/chiffrage|mission.type/i.test(l)) return 'BPU';
     if (/chiffrage|annexe.?3|mission.type|simulation/i.test(l)) return 'Chiffrage';
     if (/rse|durable|environn|developpement.durable/i.test(l)) return 'RSE';
     if (/(?:^|[\s_\-])qt(?:[\s_\-.]|$)|questionnaire.?tech|questionnaire.?technique|annexe.?1/i.test(l)) return 'QT';
